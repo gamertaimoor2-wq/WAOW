@@ -1,0 +1,4126 @@
+--[[ 
+    Tesla Hub 1.0 Remake!
+]]
+
+-- Clear any previous session elements to avoid multiple loops fighting
+if type(_G.TeslaCleanUp) == "function" then
+    pcall(_G.TeslaCleanUp)
+end
+
+-- Simplified logger that only uses standard print to avoid opening executor consoles
+local function debugLog(msg)
+    if type(print) == "function" then
+        pcall(function() print("[Tesla.GG] " .. tostring(msg)) end)
+    end
+end
+
+debugLog("Loading Tesla Hub v1.0...")
+
+-- Universal task library compatibility shim for all executors
+-- Falls back: task library -> wait/spawn/delay globals -> coroutines
+local task = (function()
+    local base = type(_G.task) == "table" and _G.task or {}
+    if type(base.wait) ~= "function" then
+        if type(wait) == "function" then
+            base.wait = function(t) return wait(t) end
+        else
+            base.wait = function() end
+        end
+    end
+    if type(base.spawn) ~= "function" then
+        if type(spawn) == "function" then
+            base.spawn = function(f, ...)
+                local args = {...}
+                spawn(function() pcall(f, table.unpack(args)) end)
+            end
+        else
+            base.spawn = function(f, ...)
+                local args = {...}
+                local co = coroutine.create(function() pcall(f, table.unpack(args)) end)
+                coroutine.resume(co)
+                return co
+            end
+        end
+    end
+    if type(base.delay) ~= "function" then
+        if type(delay) == "function" then
+            base.delay = function(n, f) delay(n, function() pcall(f) end) end
+        else
+            base.delay = function(n, f) base.spawn(function() base.wait(n); pcall(f) end) end
+        end
+    end
+    if type(base.defer) ~= "function" then
+        base.defer = function(f, ...) base.spawn(f, ...) end
+    end
+    return base
+end)()
+
+local MAX_WAITS = 20
+local wait_count = 0
+while not game:IsLoaded() and wait_count < MAX_WAITS do
+    task.wait(0.1)
+    wait_count = wait_count + 1
+end
+
+local function safeGetService(name)
+    local ok, svc = pcall(function() return game:GetService(name) end)
+    return (ok and svc) or nil
+end
+
+local Players = safeGetService("Players")
+local RunService = safeGetService("RunService")
+local UserInputService = safeGetService("UserInputService")
+local Lighting = safeGetService("Lighting")
+local TeleportService = safeGetService("TeleportService")
+local Workspace = safeGetService("Workspace")
+local TweenService = safeGetService("TweenService")
+
+-- Ensure we have a valid LocalPlayer before proceeding
+local LocalPlayer = Players and Players.LocalPlayer or nil
+if not LocalPlayer and Players then
+    while not LocalPlayer do
+        task.wait(0.1)
+        LocalPlayer = Players.LocalPlayer
+    end
+end
+
+if not Players or not LocalPlayer then
+    debugLog("FATAL: Cannot load LocalPlayer.")
+    return
+end
+
+-- Mobile detection
+local IS_MOBILE = false
+if UserInputService then
+    pcall(function() IS_MOBILE = UserInputService.TouchEnabled end)
+end
+
+-- State variables
+local espMap = {}
+local connections = {}
+local playerConnections = {}
+local noclipEnabled = false
+local flyEnabled = false
+local flySpeed = 100
+local flyGyro = nil
+local flyVelocity = nil
+local espEnabled = false
+local boxEspEnabled = false
+local tracerEspEnabled = false
+local chamsEnabled = false
+local rainbowChamsEnabled = false
+local rainbowHue = 0
+local crosshairEnabled = false
+local crosshairFrame = nil
+local noFogEnabled = false
+local antiBlindEnabled = false
+local walkspeedEnabled = false
+local targetWalkspeed = 16
+local jumppowerEnabled = false
+local targetJumppower = 50
+local clickTpEnabled = false
+local clickDestroyEnabled = false
+local aimbotEnabled = false
+local aimFovRadius = 150
+local hitboxesExpanded = false
+local hitboxSize = 10
+local spinbotEnabled = false
+local spinSpeed = 30
+local carSpeedEnabled = false
+local carSpeedValue = 100
+local antiSitEnabled = false
+local antiAfkEnabled = false
+local spammerEnabled = false
+local spammerText = "Tesla.gg on top!"
+local spammerDelay = 3
+local autoClickerEnabled = false
+local autoClickerDelay = 0.1
+local autoKeyEnabled = false
+local autoKeyString = "E"
+local autoKeyDelay = 0.5
+local antiRagdollEnabled = false
+local antiFreezeEnabled = false
+local localInvisible = false
+local headlessEnabled = false
+local noLimbsEnabled = false
+local localTransparency = 0
+
+-- Theme colors (defined before any var that references C.*)
+local C = {
+    bg       = Color3.fromRGB(15, 15, 20),
+    sidebar  = Color3.fromRGB(22, 22, 30),
+    surface  = Color3.fromRGB(28, 28, 38),
+    surface2 = Color3.fromRGB(34, 34, 46),
+    accent   = Color3.fromRGB(16, 185, 129),
+    accentH  = Color3.fromRGB(5, 150, 105),
+    text     = Color3.fromRGB(240, 240, 245),
+    muted    = Color3.fromRGB(150, 150, 165),
+    border   = Color3.fromRGB(45, 45, 60),
+    header   = Color3.fromRGB(110, 120, 135),
+}
+
+-- New v3.0 features
+local clamp = function(v, min, max) return math.max(min, math.min(v, max)) end
+local triggerbotEnabled = false
+local bhopEnabled = false
+local noFallDmgEnabled = false
+local waterWalkEnabled = false
+local tpCursorEnabled = false
+local antiVoidEnabled = false
+local wallTransEnabled = false
+local wallTransparency = 0.5
+local objectEspEnabled = false
+local glowTargetEnabled = false
+local offscreenArrowsEnabled = false
+local playerListEnabled = false
+local speedometerEnabled = false
+local fpsMonitorEnabled = false
+local playerTrackerEnabled = false
+local trackPlayerName = ""
+local autoCollectEnabled = false
+local autoFarmEnabled = false
+local silentAimEnabled = false
+local noRecoilEnabled = false
+local noSpreadEnabled = false
+local autoWeaponEnabled = false
+local aimHitPart = "Head"
+local crosshairSize = 12
+local crosshairColor = C.accent
+local beaconRadius = 30
+local aimPrediction = 0.1
+local teamCheckEnabled = false
+local espTeamCheck = false
+local espColor = Color3.fromRGB(255, 50, 50)
+local boxColor = C.accent
+local tracerColor = C.accent
+local watermarkEnabled = false
+
+-- Trolling features
+local bringAllEnabled = false
+local loopBringEnabled = false
+local jailEnabled = false
+local noGravityEnabled = false
+local autoHealEnabled = false
+local autoParryEnabled = false
+local autoBlockEnabled = false
+local executeLineText = ""
+
+-- Fling features
+local flingEnabled = false
+local flingAllEnabled = false
+local walkflingEnabled = false
+local flyflingEnabled = false
+local antiflingEnabled = false
+local flingBodyAV = nil
+local flingAllBodyAV = nil
+
+local originalLighting = {}
+local originalFog = {}
+local minimizeKey = Enum.KeyCode.RightControl
+local lastSpawnTime = 0
+local now = type(tick) == "function" and tick or os.clock
+
+local menuOpen = true
+
+local DISCORD_INVITE = "https://discord.gg/XgTmqNRP4K"
+
+-- Utility Helper Functions
+local function getCharacter(p) return p and p.Character end
+local function getHumanoid(p) return getCharacter(p) and getCharacter(p):FindFirstChildOfClass("Humanoid") end
+local function getRootPart(p) return getCharacter(p) and getCharacter(p):FindFirstChild("HumanoidRootPart") end
+
+local function setNoclip(v)
+    noclipEnabled = v
+end
+
+local function safeHttpGet(url)
+    if type(game.HttpGet) == "function" then
+        local ok, r = pcall(function() return game:HttpGet(url) end)
+        if ok and r then return r end
+    end
+    if type(syn) == "table" and type(syn.request) == "function" then
+        local ok, r = pcall(function() return syn.request({Url = url, Method = "GET"}) end)
+        if ok and r and r.Body then return r.Body end
+    end
+    if type(http) == "table" and type(http.request) == "function" then
+        local ok, r = pcall(function() return http.request({Url = url, Method = "GET"}) end)
+        if ok and r and r.Body then return r.Body end
+    end
+    if type(http_request) == "function" then
+        local ok, r = pcall(function() return http_request({Url = url, Method = "GET"}) end)
+        if ok and r and r.Body then return r.Body end
+    end
+    return nil
+end
+
+-- Clipboard compatibility (setclipboard/toclipboard/copyclipboard)
+local function safeSetClipboard(text)
+    if type(setclipboard) == "function" then
+        pcall(setclipboard, text)
+    elseif type(toclipboard) == "function" then
+        pcall(toclipboard, text)
+    elseif type(copyclipboard) == "function" then
+        pcall(copyclipboard, text)
+    end
+end
+
+-- Mouse location compatibility (GetMouseLocation/GetMousePosition)
+local function getMouseLocation()
+    if UserInputService then
+        if type(UserInputService.GetMouseLocation) == "function" then
+            return UserInputService:GetMouseLocation()
+        elseif type(UserInputService.GetMousePosition) == "function" then
+            return UserInputService:GetMousePosition()
+        end
+    end
+    return Vector2.new(0, 0)
+end
+
+-- Notification system
+local function getGuiParent()
+    local ok, coreGui = pcall(function() return game:GetService("CoreGui") end)
+    if ok and coreGui then
+        local test = pcall(function()
+            local f = Instance.new("Frame")
+            f.Parent = coreGui
+            f:Destroy()
+        end)
+        if test then return coreGui end
+    end
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then return pg end
+    -- Fallback: BillboardGui on character
+    return nil
+end
+
+local function getBillboardParent()
+    local c = LocalPlayer.Character
+    if not c then
+        pcall(function() LocalPlayer.CharacterAdded:Wait(5) end)
+        c = LocalPlayer.Character
+    end
+    if c then
+        local root = c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Torso")
+        if root then return root end
+    end
+    return nil
+end
+
+local overlayGui = nil
+local function getOverlayGui()
+    if overlayGui and overlayGui.Parent then return overlayGui end
+    local parent = getGuiParent()
+    if not parent then return nil end
+    overlayGui = Instance.new("ScreenGui")
+    overlayGui.Name = "Tesla Overlay"
+    overlayGui.ResetOnSpawn = false
+    overlayGui.IgnoreGuiInset = true
+    overlayGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    overlayGui.DisplayOrder = 999
+    overlayGui.Parent = parent
+    return overlayGui
+end
+
+local function createNotificationHolder()
+    local holderName = "TeslaNotifications"
+    local parent = getGuiParent()
+    local actualParent = parent:FindFirstChild(holderName)
+    
+    if actualParent then return actualParent:FindFirstChild("Container") end
+    
+    local sg = Instance.new("ScreenGui")
+    sg.Name = holderName
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    sg.Parent = parent
+    
+    local container = Instance.new("Frame")
+    container.Name = "Container"
+    container.Size = UDim2.new(0, 280, 1, -40)
+    container.Position = UDim2.new(1, -290, 0, 20)
+    container.BackgroundTransparency = 1
+    container.Parent = sg
+    
+    local list = Instance.new("UIListLayout")
+    list.FillDirection = Enum.FillDirection.Vertical
+    list.VerticalAlignment = Enum.VerticalAlignment.Bottom
+    list.HorizontalAlignment = Enum.HorizontalAlignment.Right
+    list.SortOrder = Enum.SortOrder.LayoutOrder
+    list.Padding = UDim.new(0, 10)
+    list.Parent = container
+    
+    return container
+end
+
+local function notify(title, text, duration)
+    duration = duration or 4
+    local container = createNotificationHolder()
+    if not container then return end
+    
+    local toast = Instance.new("Frame")
+    toast.Size = UDim2.new(1, 0, 0, 60)
+    toast.BackgroundColor3 = Color3.fromRGB(22, 22, 30)
+    toast.BackgroundTransparency = 0.1
+    toast.BorderSizePixel = 0
+    toast.Parent = container
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = toast
+    
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = C.border
+    stroke.Thickness = 1
+    stroke.Parent = toast
+    
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.new(1, -20, 0, 20)
+    titleLbl.Position = UDim2.new(0, 12, 0, 8)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Font = Enum.Font.GothamBold
+    titleLbl.TextSize = 12
+    titleLbl.TextColor3 = C.accent
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.Text = title
+    titleLbl.Parent = toast
+    
+    local textLbl = Instance.new("TextLabel")
+    textLbl.Size = UDim2.new(1, -20, 1, -30)
+    textLbl.Position = UDim2.new(0, 12, 0, 26)
+    textLbl.BackgroundTransparency = 1
+    textLbl.Font = Enum.Font.Gotham
+    textLbl.TextSize = 11
+    textLbl.TextColor3 = Color3.fromRGB(220, 220, 225)
+    textLbl.TextXAlignment = Enum.TextXAlignment.Left
+    textLbl.TextYAlignment = Enum.TextYAlignment.Top
+    textLbl.TextWrapped = true
+    textLbl.Text = text
+    textLbl.Parent = toast
+    
+    -- Slide in animation from right
+    toast.Position = UDim2.new(1, 300, 0, 0)
+    TweenService:Create(toast, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Position = UDim2.new(0, 0, 0, 0)}):Play()
+    
+    task.delay(duration, function()
+        if toast and toast.Parent then
+            local slideOut = TweenService:Create(toast, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Position = UDim2.new(1, 300, 0, 0)})
+            slideOut:Play()
+            slideOut.Completed:Connect(function()
+                if toast then toast:Destroy() end
+            end)
+        end
+    end)
+end
+
+-- Lighting, Fog & FOV Control
+local function setFullBright(e)
+    if not Lighting then return end
+    if e then
+        originalLighting.Brightness = Lighting.Brightness
+        originalLighting.Ambient = Lighting.Ambient
+        originalLighting.OutdoorAmbient = Lighting.OutdoorAmbient
+        Lighting.Brightness = 3
+        Lighting.Ambient = Color3.fromRGB(255, 255, 255)
+        Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
+    else
+        Lighting.Brightness = originalLighting.Brightness or 1
+        Lighting.Ambient = originalLighting.Ambient or Color3.fromRGB(128, 128, 128)
+        Lighting.OutdoorAmbient = originalLighting.OutdoorAmbient or Color3.fromRGB(128, 128, 128)
+    end
+end
+
+local function toggleNoFog(e)
+    noFogEnabled = e
+    if not Lighting then return end
+    if e then
+        originalFog.FogStart = Lighting.FogStart
+        originalFog.FogEnd = Lighting.FogEnd
+        Lighting.FogStart = 9e9
+        Lighting.FogEnd = 9e9
+    else
+        Lighting.FogStart = originalFog.FogStart or 0
+        Lighting.FogEnd = originalFog.FogEnd or 100000
+    end
+end
+
+local function setFov(v)
+    local camera = Workspace and Workspace.CurrentCamera
+    if camera then
+        camera.FieldOfView = v
+    end
+end
+
+-- Centralized visual tracking for memory-safe cleanup
+local visualsMap = {}
+local function trackVisual(p, obj)
+    if not p or not obj then return end
+    if not visualsMap[p] then visualsMap[p] = {} end
+    visualsMap[p][obj] = true
+end
+local function sweepVisualsMap()
+    for p, list in pairs(visualsMap) do
+        for obj in pairs(list) do
+            if not obj.Parent then
+                list[obj] = nil
+            end
+        end
+        if next(list) == nil then visualsMap[p] = nil end
+    end
+end
+
+local function cleanupPlayerVisuals(p)
+    if not p then return end
+    local list = visualsMap[p]
+    if list then
+        for obj in pairs(list) do
+            pcall(function() obj:Destroy() end)
+        end
+        visualsMap[p] = nil
+    end
+    pcall(function()
+        local char = p.Character
+        if char then
+            local box = char:FindFirstChild("TeslaBox")
+            if box then box:Destroy() end
+            local beam = char:FindFirstChild("TeslaTracer")
+            if beam then beam:Destroy() end
+            local hl = char:FindFirstChild("TeslaCham")
+            if hl then hl:Destroy() end
+            local r = char:FindFirstChild("HumanoidRootPart")
+            if r then
+                local a = r:FindFirstChild("TeslaTracerAttach")
+                if a then a:Destroy() end
+            end
+        end
+    end)
+    espMap[p] = nil
+end
+
+-- Visual ESP systems
+local function attachEspToPlayer(p)
+    if not p or p == LocalPlayer or not espEnabled then return end
+    if espTeamCheck and LocalPlayer.Team and p.Team and LocalPlayer.Team == p.Team then return end
+    local char = p.Character
+    local head = char and char:WaitForChild("Head", 5)
+    if not head then return end
+    
+    local existing = espMap[p]
+    if existing then
+        pcall(function() existing:Destroy() end)
+        espMap[p] = nil
+    end
+    
+    local bb = Instance.new("BillboardGui")
+    bb.Name = "TeslaESP"
+    bb.Adornee = head
+    bb.AlwaysOnTop = true
+    bb.Size = UDim2.new(0, 180, 0, 44)
+    bb.StudsOffset = Vector3.new(0, 2.5, 0)
+    
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 12
+    lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+    lbl.TextStrokeTransparency = 0.35
+    lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    lbl.Text = p.DisplayName or p.Name
+    lbl.Parent = bb
+    
+    bb.Parent = head
+    espMap[p] = bb
+    trackVisual(p, bb)
+end
+
+local function updateEsp()
+    local localRoot = getRootPart(LocalPlayer)
+    for p, bb in pairs(espMap) do
+        if bb and bb.Parent and p.Character then
+            local root = getRootPart(p)
+            local hum = getHumanoid(p)
+            if root and localRoot and hum then
+                local dist = math.round((root.Position - localRoot.Position).Magnitude)
+                local hp = math.round(hum.Health)
+                local maxHp = math.round(hum.MaxHealth)
+                local hpPct = maxHp > 0 and math.round((hp / maxHp) * 100) or 0
+                
+                local lbl = bb:FindFirstChildOfClass("TextLabel")
+                if lbl then
+                    lbl.Text = string.format("%s\n[%s studs] [%s%% HP]", p.DisplayName or p.Name, dist, hpPct)
+                    if hpPct > 50 then
+                        lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+                    elseif hpPct > 20 then
+                        lbl.TextColor3 = Color3.fromRGB(251, 191, 36)
+                    else
+                        lbl.TextColor3 = Color3.fromRGB(239, 68, 68)
+                    end
+                end
+            end
+        else
+            espMap[p] = nil
+        end
+    end
+end
+
+local function toggleEsp(e)
+    espEnabled = e
+    if e then
+        for _, p in ipairs(Players:GetPlayers()) do
+            attachEspToPlayer(p)
+        end
+    else
+        for p, bb in pairs(espMap) do
+            if bb and bb.Parent then pcall(function() bb:Destroy() end) end
+        end
+        espMap = {}
+        sweepVisualsMap()
+    end
+end
+
+-- Bounding Box 3D ESP
+local function attachBoxToPlayer(p)
+    if not p or p == LocalPlayer or not boxEspEnabled then return end
+    if espTeamCheck and LocalPlayer.Team and p.Team and LocalPlayer.Team == p.Team then return end
+    local char = p.Character
+    if not char then return end
+    
+    local box = char:FindFirstChild("TeslaBox")
+    if not box then
+        box = Instance.new("BoxHandleAdornment")
+        box.Name = "TeslaBox"
+        box.AlwaysOnTop = true
+        box.ZIndex = 5
+        box.Color3 = C.accent
+        box.Transparency = 0.8
+        box.Parent = char
+    end
+    box.Size = char:GetExtentsSize() + Vector3.new(0.4, 0.4, 0.4)
+    box.Adornee = char
+    trackVisual(p, box)
+end
+
+local function removeBox(p)
+    local char = p and p.Character
+    if char then
+        local box = char:FindFirstChild("TeslaBox")
+        if box then pcall(function() box:Destroy() end) end
+    end
+end
+
+local function forceCleanLocalBox()
+    local char = LocalPlayer.Character
+    if char then
+        local box = char:FindFirstChild("TeslaBox")
+        if box then pcall(function() box:Destroy() end) end
+    end
+end
+
+local function toggleBoxEsp(e)
+    boxEspEnabled = e
+    if e then
+        for _, p in ipairs(Players:GetPlayers()) do
+            attachBoxToPlayer(p)
+        end
+    else
+        for _, p in ipairs(Players:GetPlayers()) do
+            removeBox(p)
+        end
+        forceCleanLocalBox()
+        sweepVisualsMap()
+    end
+end
+
+-- Tracers (Laser Beams) ESP
+local function attachTracerToPlayer(p)
+    if not p or p == LocalPlayer or not tracerEspEnabled then return end
+    if espTeamCheck and LocalPlayer.Team and p.Team and LocalPlayer.Team == p.Team then return end
+    local char = p.Character
+    local root = char and char:WaitForChild("HumanoidRootPart", 5)
+    local localRoot = getRootPart(LocalPlayer)
+    if not root or not localRoot then return end
+    
+    local targetAttach = root:FindFirstChild("TeslaTracerAttach")
+    if not targetAttach then
+        targetAttach = Instance.new("Attachment")
+        targetAttach.Name = "TeslaTracerAttach"
+        targetAttach.Parent = root
+    end
+    
+    local localAttach = localRoot:FindFirstChild("TeslaTracerLocalAttach")
+    if not localAttach then
+        localAttach = Instance.new("Attachment")
+        localAttach.Name = "TeslaTracerLocalAttach"
+        localAttach.Parent = localRoot
+    end
+    
+    local beam = char:FindFirstChild("TeslaTracer")
+    if not beam then
+        beam = Instance.new("Beam")
+        beam.Name = "TeslaTracer"
+        beam.Width0 = 0.12
+        beam.Width1 = 0.12
+        beam.FaceCamera = true
+        beam.Color = ColorSequence.new(C.accent)
+        beam.Parent = char
+    end
+    beam.Attachment0 = localAttach
+    beam.Attachment1 = targetAttach
+    trackVisual(p, beam)
+    trackVisual(p, targetAttach)
+end
+
+local function removeTracer(p)
+    local char = p and p.Character
+    if char then
+        local beam = char:FindFirstChild("TeslaTracer")
+        if beam then pcall(function() beam:Destroy() end) end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        local attach = root and root:FindFirstChild("TeslaTracerAttach")
+        if attach then pcall(function() attach:Destroy() end) end
+    end
+end
+
+local function toggleTracerEsp(e)
+    tracerEspEnabled = e
+    if e then
+        for _, p in ipairs(Players:GetPlayers()) do
+            attachTracerToPlayer(p)
+        end
+    else
+        for _, p in ipairs(Players:GetPlayers()) do
+            removeTracer(p)
+        end
+        local localRoot = getRootPart(LocalPlayer)
+        local attach = localRoot and localRoot:FindFirstChild("TeslaTracerLocalAttach")
+        if attach then pcall(function() attach:Destroy() end) end
+        sweepVisualsMap()
+    end
+end
+
+-- Chams System
+local function applyCham(p)
+    if not p or p == LocalPlayer or not chamsEnabled then return end
+    local char = p.Character
+    if not char then return end
+    
+    local hl = char:FindFirstChild("TeslaCham")
+    if not hl then
+        local hasHL = pcall(function() Instance.new("Highlight") end)
+        if hasHL then
+            hl = Instance.new("Highlight")
+            hl.Name = "TeslaCham"
+            hl.Parent = char
+            hl.FillColor = C.accent
+            hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+            hl.FillTransparency = 0.55
+            hl.OutlineTransparency = 0.15
+            hl.Adornee = char
+            trackVisual(p, hl)
+        end
+    end
+end
+
+local function removeCham(p)
+    local char = p and p.Character
+    if char then
+        local hl = char:FindFirstChild("TeslaCham")
+        if hl then pcall(function() hl:Destroy() end) end
+    end
+end
+
+local function toggleChams(e)
+    chamsEnabled = e
+    if e then
+        for _, p in ipairs(Players:GetPlayers()) do
+            applyCham(p)
+        end
+    else
+        for _, p in ipairs(Players:GetPlayers()) do
+            removeCham(p)
+        end
+        sweepVisualsMap()
+    end
+end
+
+-- Center Crosshair Overlay
+local function rebuildCrosshair()
+    if not crosshairFrame or not crosshairFrame.Parent then return end
+    crosshairFrame.Size = UDim2.new(0, crosshairSize, 0, crosshairSize)
+    crosshairFrame.Position = UDim2.new(0.5, -crosshairSize/2, 0.5, -crosshairSize/2)
+    local h = crosshairFrame:FindFirstChild("H")
+    local v = crosshairFrame:FindFirstChild("V")
+    if h then h.BackgroundColor3 = crosshairColor end
+    if v then v.BackgroundColor3 = crosshairColor end
+end
+
+local function toggleCrosshair(e)
+    crosshairEnabled = e
+    local parent = getOverlayGui()
+    if not parent then return end
+    
+    if crosshairFrame then pcall(function() crosshairFrame:Destroy() end); crosshairFrame = nil end
+    if not e then return end
+    
+    crosshairFrame = Instance.new("Frame")
+    crosshairFrame.Name = "TeslaCrosshair"
+    crosshairFrame.Size = UDim2.new(0, crosshairSize, 0, crosshairSize)
+    crosshairFrame.Position = UDim2.new(0.5, -crosshairSize/2, 0.5, -crosshairSize/2)
+    crosshairFrame.BackgroundTransparency = 1
+    crosshairFrame.ZIndex = 10
+    crosshairFrame.Parent = parent
+    
+    local h = Instance.new("Frame")
+    h.Name = "H"
+    h.Size = UDim2.new(1, 0, 0, 2)
+    h.Position = UDim2.new(0, 0, 0.5, -1)
+    h.BackgroundColor3 = crosshairColor
+    h.BorderSizePixel = 0
+    h.Parent = crosshairFrame
+    
+    local v = Instance.new("Frame")
+    v.Name = "V"
+    v.Size = UDim2.new(0, 2, 1, 0)
+    v.Position = UDim2.new(0.5, -1, 0, 0)
+    v.BackgroundColor3 = crosshairColor
+    v.BorderSizePixel = 0
+    v.Parent = crosshairFrame
+end
+
+-- Custom Visuals cleanup
+local function cleanupVisuals()
+    toggleEsp(false)
+    toggleBoxEsp(false)
+    toggleTracerEsp(false)
+    toggleChams(false)
+    setFullBright(false)
+    toggleNoFog(false)
+    toggleCrosshair(false)
+    rainbowChamsEnabled = false
+    antiBlindEnabled = false
+    localInvisible = false
+    headlessEnabled = false
+    noLimbsEnabled = false
+    forceCleanLocalBox()
+    
+    local camera = Workspace and Workspace.CurrentCamera
+    if camera then
+        camera.FieldOfView = 70
+        camera.MaxZoomDistance = 400
+    end
+    
+    pcall(function()
+        local char = LocalPlayer.Character
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.Transparency = 0
+                end
+            end
+        end
+    end)
+    sweepVisualsMap()
+end
+
+-- Custom IY-like Flight System (Anchors and uses stabilize Gyro/Velocity)
+local function enableFly(e)
+    if not LocalPlayer then return end
+    local r = getRootPart(LocalPlayer)
+    local hum = getHumanoid(LocalPlayer)
+    flyEnabled = e
+    
+    if flyGyro then pcall(function() flyGyro:Destroy() end); flyGyro = nil end
+    if flyVelocity then pcall(function() flyVelocity:Destroy() end); flyVelocity = nil end
+    if hum then hum.PlatformStand = e end
+    
+    if not e or not r then return end
+    
+    -- Stabilizer Gyro
+    flyGyro = Instance.new("BodyGyro")
+    flyGyro.Name = "TeslaFlyGyro"
+    flyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+    flyGyro.CFrame = r.CFrame
+    flyGyro.Parent = r
+    
+    -- Velocity Mover
+    flyVelocity = Instance.new("BodyVelocity")
+    flyVelocity.Name = "TeslaFlyVel"
+    flyVelocity.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+    flyVelocity.Velocity = Vector3.new(0, 0, 0)
+    flyVelocity.Parent = r
+end
+
+local function updateFly()
+    if not flyEnabled or not flyVelocity or not flyGyro or not UserInputService then return end
+    local camera = Workspace and Workspace.CurrentCamera
+    local r = getRootPart(LocalPlayer)
+    if not camera or not r then return end
+    
+    local look = camera.CFrame.LookVector
+    local right = camera.CFrame.RightVector
+    local d = Vector3.new(0, 0, 0)
+    
+    if IS_MOBILE then
+        -- Mobile: fly in the camera look direction (jetpack-style)
+        d = look
+    else
+        -- Desktop: keyboard controls
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then d = d + look end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then d = d - look end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then d = d - right end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then d = d + right end
+        if UserInputService:IsKeyDown(Enum.KeyCode.E) then d = d + Vector3.new(0, 1, 0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Q) then d = d - Vector3.new(0, 1, 0) end
+    end
+    
+    if d.Magnitude > 0 then
+        flyVelocity.Velocity = d.Unit * flySpeed
+    else
+        flyVelocity.Velocity = Vector3.new(0, 0, 0)
+    end
+    
+    flyGyro.CFrame = camera.CFrame
+end
+
+-- Hitbox Expander Update
+local function updateHitboxes()
+    pcall(function()
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer and p.Character then
+                local root = p.Character:FindFirstChild("HumanoidRootPart")
+                if root then
+                    if hitboxesExpanded then
+                        root.Size = Vector3.new(hitboxSize, hitboxSize, hitboxSize)
+                        root.Transparency = 0.7
+                        root.CanCollide = false
+                    else
+                        root.Size = Vector3.new(2, 2, 1)
+                        root.Transparency = 1
+                        root.CanCollide = true
+                    end
+                end
+            end
+        end
+    end)
+end
+
+local function toggleObjectEsp(e)
+    objectEspEnabled = e
+    if e then
+        task.spawn(function()
+            while objectEspEnabled do
+                task.wait(1.5)
+                pcall(function()
+                    local r = getRootPart(LocalPlayer)
+                    if not r then return end
+                    for _, v in ipairs(Workspace:GetDescendants()) do
+                        if v:IsA("BasePart") and v.Transparency < 1 and not v:IsA("Terrain") then
+                            local cd = v:FindFirstChildOfClass("ClickDetector")
+                            local pp = v:FindFirstChildOfClass("ProximityPrompt")
+                            if (cd or pp) and not v:FindFirstChild("TeslaObjESP") then
+                                local bb = Instance.new("BillboardGui"); bb.Name = "TeslaObjESP"; bb.Adornee = v; bb.AlwaysOnTop = true; bb.Size = UDim2.new(0, 80, 0, 18); bb.StudsOffset = Vector3.new(0, 1, 0)
+                                local lbl = Instance.new("TextLabel"); lbl.Size = UDim2.new(1,0,1,0); lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.Gotham; lbl.TextSize = 9; lbl.TextColor3 = Color3.fromRGB(255,200,50); lbl.TextStrokeTransparency = 0.4; lbl.TextStrokeColor3 = Color3.fromRGB(0,0,0); lbl.Text = "Item"; lbl.Parent = bb
+                                bb.Parent = v
+                            end
+                        end
+                    end
+                end)
+            end
+        end)
+    else
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            local bb = v:FindFirstChild("TeslaObjESP")
+            if bb then bb:Destroy() end
+        end
+    end
+end
+
+-- Aimbot Target Resolver (crosshair raycast)
+local function getAimbotTarget()
+    local camera = Workspace and Workspace.CurrentCamera
+    local root = getRootPart(LocalPlayer)
+    if not camera or not root then return nil end
+    local mousePos = UserInputService:GetMouseLocation()
+    if IS_MOBILE and mousePos == Vector2.new(0, 0) then
+        mousePos = camera.ViewportSize / 2
+    end
+    local closest, bestDist = nil, math.huge
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character then
+            local head = p.Character:FindFirstChild("Head")
+            local hum = p.Character:FindFirstChildOfClass("Humanoid")
+            if head and hum and hum.Health > 0 then
+                local pos, onScreen = camera:WorldToViewportPoint(head.Position)
+                if onScreen then
+                    local dx = pos.X - mousePos.X
+                    local dy = pos.Y - mousePos.Y
+                    local dist = dx * dx + dy * dy
+                    if dist < bestDist then
+                        bestDist = dist
+                        closest = p
+                    end
+                end
+            end
+        end
+    end
+    return closest
+end
+
+-- Combat Commands
+local function killAllHumanoids()
+    if not Workspace or not LocalPlayer then return end
+    local char = LocalPlayer.Character
+    local count = 0
+    for _, o in ipairs(Workspace:GetDescendants()) do
+        if o:IsA("Humanoid") and o.Parent ~= char then
+            pcall(function() o.Health = 0 end)
+            count = count + 1
+        end
+    end
+    notify("Trolling", "Kill All executed. Targets hit: " .. tostring(count), 3)
+end
+
+local function killTarget()
+    if not LocalPlayer then return end
+    local m = LocalPlayer:GetMouse()
+    local h = m.Target and m.Target.Parent and m.Target.Parent:FindFirstChildOfClass("Humanoid")
+    if h and h.Health > 0 and m.Target.Parent ~= LocalPlayer.Character then
+        pcall(function() h.Health = 0 end)
+        notify("Trolling", "Target " .. tostring(m.Target.Parent.Name) .. " eliminated.", 2)
+    else
+        notify("Trolling", "Hover cursor over a target to kill.", 3)
+    end
+end
+
+local function getClosestPlayer()
+    if not Players or not LocalPlayer then return nil end
+    local closest, dist = nil, math.huge
+    local r = getRootPart(LocalPlayer)
+    if not r then return nil end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local pr = getRootPart(p)
+            if pr then
+                local d = (r.Position - pr.Position).Magnitude
+                if d < dist then dist = d; closest = p end
+            end
+        end
+    end
+    return closest
+end
+
+local function teleportToPlayer(n)
+    if not Players or not LocalPlayer then return end
+    local t = Players:FindFirstChild(n)
+    if not t then notify("Teleport", "Player not found", 3); return end
+    local tr, lr = getRootPart(t), getRootPart(LocalPlayer)
+    if tr and lr then
+        lr.CFrame = tr.CFrame + Vector3.new(0, 5, 0)
+        notify("Teleport", "Teleported to " .. n, 2)
+    end
+end
+
+local function teleportToRandom()
+    local list = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and getRootPart(p) then
+            table.insert(list, p)
+        end
+    end
+    if #list > 0 then
+        local target = list[math.random(1, #list)]
+        teleportToPlayer(target.Name)
+    else
+        notify("Teleport", "No other players found.", 3)
+    end
+end
+
+local function teleportToSpawn()
+    local spawn = Workspace:FindFirstChildOfClass("SpawnLocation")
+    local root = getRootPart(LocalPlayer)
+    if spawn and root then
+        root.CFrame = spawn.CFrame + Vector3.new(0, 4, 0)
+        notify("Teleport", "Teleported to spawnpoint.", 2)
+    else
+        notify("Teleport", "No SpawnLocation found in Workspace.", 3)
+    end
+end
+
+-- Utility Commands
+local function antiAfk(e)
+    antiAfkEnabled = e
+    if e then
+        if not LocalPlayer then return end
+        if LocalPlayer.Idled then
+            connections["AntiAfk"] = LocalPlayer.Idled:Connect(function()
+                local vu = game:GetService("VirtualUser")
+                vu:Button2Down(Vector2.new(0,0))
+                task.wait(1)
+                vu:Button2Up(Vector2.new(0,0))
+                notify("Anti-AFK", "Prevented disconnection (AFK).", 2)
+            end)
+        else
+            pcall(function()
+                local vu = game:GetService("VirtualUser")
+                connections["AntiAfk"] = RunService.Heartbeat:Connect(function()
+                    vu:Button2Down(Vector2.new(0,0))
+                    vu:Button2Up(Vector2.new(0,0))
+                end)
+            end)
+        end
+        notify("Anti-AFK", "Enabled", 2)
+    else
+        if connections["AntiAfk"] then connections["AntiAfk"]:Disconnect(); connections["AntiAfk"] = nil end
+        notify("Anti-AFK", "Disabled", 2)
+    end
+end
+
+local function serverHop()
+    if TeleportService and LocalPlayer then 
+        notify("Server Hop", "Finding new server...", 3)
+        pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end) 
+    end
+end
+
+local function serverHopEmpty()
+    local http = game:GetService("HttpService")
+    local api = "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=Asc&limit=100"
+    notify("Server Hop", "Searching for empty servers...", 3)
+    
+    local ok, res = pcall(function()
+        local data = safeHttpGet(api)
+        if data then
+            local json = http:JSONDecode(data)
+            if json and json.data then
+                for _, s in ipairs(json.data) do
+                    if s.playing and s.playing < s.maxPlayers and s.id ~= game.JobId then
+                        TeleportService:TeleportToPlaceInstance(game.PlaceId, s.id, LocalPlayer)
+                        return
+                    end
+                end
+            end
+        end
+    end)
+    if not ok then serverHop() end
+end
+
+local function rejoinServer()
+    if TeleportService and LocalPlayer then
+        notify("Rejoin", "Reconnecting to server...", 3)
+        local ok = pcall(function()
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+        end)
+        if not ok then
+            pcall(function()
+                TeleportService:Teleport(game.PlaceId, LocalPlayer)
+            end)
+        end
+    end
+end
+
+local function infiniteJump(e)
+    if e then
+        if not UserInputService or not LocalPlayer then return end
+        connections["InfiniteJump"] = UserInputService.JumpRequest:Connect(function()
+            local h = LocalPlayer and getHumanoid(LocalPlayer)
+            if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+        end)
+        notify("Movement", "Infinite Jump ON", 2)
+    else
+        if connections["InfiniteJump"] then connections["InfiniteJump"]:Disconnect(); connections["InfiniteJump"] = nil end
+        notify("Movement", "Infinite Jump OFF", 2)
+    end
+end
+
+local function loadInfiniteYield()
+    local src = safeHttpGet("https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source")
+    if not src then
+        notify("Tesla.gg", "Failed to fetch Infinite Yield.", 4)
+        return
+    end
+    local loader = loadstring or load
+    if type(loader) ~= "function" then
+        notify("Tesla.gg", "No loadstring capability available.", 3)
+        return
+    end
+    local okCompile, compiled = pcall(function() return loader(src) end)
+    if not okCompile or type(compiled) ~= "function" then
+        notify("Tesla.gg", "Compilation failed.", 3)
+        return
+    end
+    local ok = pcall(compiled)
+    notify("Tesla.gg", ok and "Infinite Yield loaded." or "Failed to run IY", 3)
+end
+
+local function giveBtools()
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if not backpack then return end
+    
+    local toolNames = {"CloneBin", "Destructor", "Grabber"}
+    for _, name in ipairs(toolNames) do
+        local t = Instance.new("Tool")
+        t.Name = name
+        t.RequiresHandle = false
+        t.Parent = backpack
+        
+        t.Activated:Connect(function()
+            local mouse = LocalPlayer:GetMouse()
+            local target = mouse.Target
+            if target and not target:IsA("Terrain") then
+                if name == "Destructor" then
+                    pcall(function() target:Destroy() end)
+                elseif name == "CloneBin" then
+                    pcall(function()
+                        local c = target:Clone()
+                        c.Parent = target.Parent
+                        c.Position = c.Position + Vector3.new(0, target.Size.Y, 0)
+                    end)
+                elseif name == "Grabber" then
+                    pcall(function()
+                        target.Anchored = false
+                    end)
+                end
+            end
+        end)
+    end
+    notify("Utilities", "Classic Building Tools loaded in Backpack!", 3)
+end
+
+local function copyPosition()
+    local root = getRootPart(LocalPlayer)
+    if root then
+        local pos = root.Position
+        local str = string.format("%.2f, %.2f, %.2f", pos.X, pos.Y, pos.Z)
+        safeSetClipboard(str)
+        notify("Clipboard", "Copied coordinates: " .. str, 3)
+    end
+end
+
+local function copyPlaceId()
+    safeSetClipboard(tostring(game.PlaceId))
+    notify("Clipboard", "Copied PlaceID: " .. game.PlaceId, 2)
+end
+
+local function copyJobId()
+    safeSetClipboard(tostring(game.JobId))
+    notify("Clipboard", "Copied JobID!", 2)
+end
+
+local function boostFps()
+    settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+    pcall(function()
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            if v:IsA("BasePart") then
+                v.Material = Enum.Material.SmoothPlastic
+                v.CastShadow = false
+            elseif v:IsA("Decal") or v:IsA("Texture") then
+                v:Destroy()
+            elseif v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") then
+                v.Enabled = false
+            end
+        end
+    end)
+    pcall(function()
+        if Lighting then
+            Lighting.GlobalShadows = false
+            for _, v in ipairs(Lighting:GetChildren()) do
+                if v:IsA("PostEffect") or v:IsA("Atmosphere") or v:IsA("Sky") then
+                    v:Destroy()
+                end
+            end
+        end
+    end)
+    notify("Utility", "FPS Boost activated!", 3)
+end
+
+local function boostFPSHeavy()
+    pcall(function()
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            if v:IsA("ParticleEmitter") or v:IsA("Sparkles") or v:IsA("Smoke") or v:IsA("Fire") then
+                v:Destroy()
+            elseif v:IsA("Sound") then
+                v:Stop()
+            end
+        end
+    end)
+    notify("FPS Booster", "Particles and sounds removed.", 3)
+end
+
+local function destroySeats()
+    local count = 0
+    for _, v in ipairs(Workspace:GetDescendants()) do
+        if v:IsA("Seat") or v:IsA("VehicleSeat") then
+            pcall(function() v:Destroy() end)
+            count = count + 1
+        end
+    end
+    notify("Utility", "Destroyed " .. tostring(count) .. " seats in Workspace.", 3)
+end
+
+local function toggleChat(e)
+    pcall(function()
+        local starterGui = game:GetService("StarterGui")
+        starterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, e)
+    end)
+end
+
+local function unlockMouse(e)
+    if e then
+        connections["UnlockMouse"] = UserInputService.InputBegan:Connect(function(input, proc)
+            if not proc and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+                pcall(function() LocalPlayer:GetMouse().Icon = "rbxasset://textures//Cursors//Arrow.png" end)
+            end
+        end)
+    else
+        if connections["UnlockMouse"] then connections["UnlockMouse"]:Disconnect(); connections["UnlockMouse"] = nil end
+    end
+end
+
+-- Draggable handler (Click anywhere on the window/empty area to drag)
+-- skipPredicate(pos) returns true to skip drag (e.g., clicking title bar buttons)
+local function makeDraggable(frame, skipPredicate)
+    local dragStart, startPos
+    local dragConnection = nil
+    local dragEndedConnection = nil
+    
+    local function endDrag()
+        if dragConnection then dragConnection:Disconnect(); dragConnection = nil end
+        if dragEndedConnection then dragEndedConnection:Disconnect(); dragEndedConnection = nil end
+    end
+    
+    frame.InputBegan:Connect(function(input, processed)
+        if processed then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            if skipPredicate and skipPredicate(input.Position) then return end
+            endDrag()
+            dragStart = input.Position
+            startPos = frame.Position
+            
+            dragConnection = UserInputService.InputChanged:Connect(function(changedInput)
+                if changedInput.UserInputType == Enum.UserInputType.MouseMovement or changedInput.UserInputType == Enum.UserInputType.Touch then
+                    local delta = Vector2.new(changedInput.Position.X - dragStart.X, changedInput.Position.Y - dragStart.Y)
+                    frame.Position = UDim2.new(
+                        startPos.X.Scale, startPos.X.Offset + delta.X,
+                        startPos.Y.Scale, startPos.Y.Offset + delta.Y
+                    )
+                end
+            end)
+            
+            dragEndedConnection = UserInputService.InputEnded:Connect(function(endedInput)
+                if endedInput.UserInputType == Enum.UserInputType.MouseButton1 or endedInput.UserInputType == Enum.UserInputType.Touch then
+                    endDrag()
+                end
+            end)
+        end
+    end)
+end
+
+-- Helper GUI styling functions
+local function stroke(parent, color, thickness)
+    local s = Instance.new("UIStroke")
+    s.Color = color or C.border
+    s.Thickness = thickness or 1
+    s.Transparency = 0.35
+    s.Parent = parent
+    return s
+end
+
+local function corner(parent, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 8)
+    c.Parent = parent
+    return c
+end
+
+-- Build the UI
+local function buildUI()
+    local screenParent = getGuiParent()
+    local billboardAttach = nil
+    local isBillboard = false
+    
+    if not screenParent then
+        billboardAttach = getBillboardParent()
+        if not billboardAttach then return nil end
+        isBillboard = true
+    end
+    
+    local sg
+    if isBillboard then
+        sg = Instance.new("BillboardGui")
+        sg.Size = UDim2.new(0, 560, 0, 420)
+        sg.StudsOffset = Vector3.new(0, 4, 0)
+        sg.AlwaysOnTop = true
+        sg.Parent = billboardAttach
+    else
+        sg = Instance.new("ScreenGui")
+        sg.Parent = screenParent
+    end
+    sg.Name = "TeslaggUI"
+    sg.ResetOnSpawn = false
+    pcall(function() sg.IgnoreGuiInset = true end)
+    pcall(function() sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
+    
+    -- Main Window (Frame; fade animation uses canvas group wrapper)
+    local win = Instance.new("Frame")
+    win.Name = "Window"
+    win.Size = UDim2.new(0, 560, 0, 380)
+    win.Position = UDim2.new(0.5, -280, 0.5, -190)
+    win.BackgroundColor3 = C.bg
+    win.BackgroundTransparency = 0.08
+    win.BorderSizePixel = 0
+    win.Active = true
+    win.ClipsDescendants = false
+    win.Parent = sg
+    corner(win, 12)
+    stroke(win, C.border, 1)
+    
+    -- Button list (declared early so the drag handler can exclude these areas)
+    local TeslaBtnList = {}
+    
+    local uiScale = Instance.new("UIScale")
+    uiScale.Scale = 1
+    uiScale.Parent = win
+    
+    -- Left Sidebar
+    local sidebar = Instance.new("Frame")
+    sidebar.Name = "Sidebar"
+    sidebar.Size = UDim2.new(0, 140, 1, 0)
+    sidebar.BackgroundColor3 = C.sidebar
+    sidebar.BackgroundTransparency = 0.08
+    sidebar.BorderSizePixel = 0
+    sidebar.Parent = win
+    
+    local sidebarCorner = Instance.new("UICorner")
+    sidebarCorner.CornerRadius = UDim.new(0, 12)
+    sidebarCorner.Parent = sidebar
+    
+    local sidebarCover = Instance.new("Frame")
+    sidebarCover.Size = UDim2.new(0, 12, 1, 0)
+    sidebarCover.Position = UDim2.new(1, -12, 0, 0)
+    sidebarCover.BackgroundColor3 = C.sidebar
+    sidebarCover.BorderSizePixel = 0
+    sidebarCover.ZIndex = 0
+    sidebarCover.Parent = sidebar
+    
+    -- Divider line on right of sidebar
+    local div = Instance.new("Frame")
+    div.Size = UDim2.new(0, 1, 1, 0)
+    div.Position = UDim2.new(1, -1, 0, 0)
+    div.BackgroundColor3 = C.border
+    div.BorderSizePixel = 0
+    div.ZIndex = 1
+    div.Parent = sidebar
+    
+    -- Sidebar Title Info
+    local logo = Instance.new("TextLabel")
+    logo.Size = UDim2.new(1, 0, 0, 24)
+    logo.Position = UDim2.new(0, 0, 0, 16)
+    logo.BackgroundTransparency = 1
+    logo.Font = Enum.Font.GothamBold
+    logo.TextSize = 16
+    logo.TextColor3 = C.accent
+    logo.Text = "Tesla.gg"
+    logo.Parent = sidebar
+    
+    local subtitle = Instance.new("TextLabel")
+    subtitle.Size = UDim2.new(1, 0, 0, 14)
+    subtitle.Position = UDim2.new(0, 0, 0, 36)
+    subtitle.BackgroundTransparency = 1
+    subtitle.Font = Enum.Font.Gotham
+    subtitle.TextSize = 10
+    subtitle.TextColor3 = C.muted
+    subtitle.Text = "Universal Script"
+    subtitle.Parent = sidebar
+    
+    -- Tab List Frame
+    local tabListFrame = Instance.new("Frame")
+    tabListFrame.Size = UDim2.new(1, -16, 1, -100)
+    tabListFrame.Position = UDim2.new(0, 8, 0, 68)
+    tabListFrame.BackgroundTransparency = 1
+    tabListFrame.Parent = sidebar
+    
+    local tabLayout = Instance.new("UIListLayout")
+    tabLayout.Padding = UDim.new(0, 5)
+    tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    tabLayout.Parent = tabListFrame
+    
+    -- Version Label
+    local verLabel = Instance.new("TextLabel")
+    verLabel.Size = UDim2.new(1, 0, 0, 20)
+    verLabel.Position = UDim2.new(0, 0, 1, -24)
+    verLabel.BackgroundTransparency = 1
+    verLabel.Font = Enum.Font.Gotham
+    verLabel.TextSize = 10
+    verLabel.TextColor3 = C.muted
+    verLabel.Text = "v3.0.0"
+    verLabel.Parent = sidebar
+    
+    -- Content Frame
+    local contentFrame = Instance.new("Frame")
+    contentFrame.Name = "ContentFrame"
+    contentFrame.Size = UDim2.new(1, -164, 1, -51)
+    contentFrame.Position = UDim2.new(0, 152, 0, 39)
+    contentFrame.BackgroundTransparency = 1
+    contentFrame.Parent = win
+    
+    -- Make the entire frame draggable (buttons are children with Active=true, so they consume their own clicks)
+    makeDraggable(win)
+    
+    local tabButtons = {}
+    local tabContents = {}
+    
+    local function selectTab(name)
+        for tn, btn in pairs(tabButtons) do
+            local active = (tn == name)
+            TweenService:Create(btn, TweenInfo.new(0.2), {
+                BackgroundColor3 = active and Color3.fromRGB(30, 30, 42) or Color3.fromRGB(18, 18, 26),
+                TextColor3 = active and C.text or C.muted
+            }):Play()
+            
+            local ind = btn:FindFirstChild("Indicator")
+            if ind then
+                TweenService:Create(ind, TweenInfo.new(0.15), {
+                    BackgroundTransparency = active and 0 or 1
+                }):Play()
+            end
+        end
+        for tn, panel in pairs(tabContents) do
+            panel.Visible = (tn == name)
+        end
+    end
+    
+    local tabs = {"Main", "Movement", "Aim", "Trolling", "Visuals", "Utility", "Settings"}
+    
+    for i, tn in ipairs(tabs) do
+        -- Button
+        local btn = Instance.new("TextButton")
+        btn.Name = tn .. "Tab"
+        btn.LayoutOrder = i
+        btn.Size = UDim2.new(1, 0, 0, 32)
+        btn.BackgroundColor3 = Color3.fromRGB(18, 18, 26)
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Font = Enum.Font.GothamMedium
+        btn.TextSize = 12
+        btn.TextColor3 = C.muted
+        btn.TextXAlignment = Enum.TextXAlignment.Left
+        btn.Text = "      " .. tn
+        btn.Parent = tabListFrame
+        corner(btn, 6)
+        stroke(btn, C.border, 1)
+        
+        local ind = Instance.new("Frame")
+        ind.Name = "Indicator"
+        ind.Size = UDim2.new(0, 3, 0.6, 0)
+        ind.Position = UDim2.new(0, 4, 0.2, 0)
+        ind.BackgroundColor3 = C.accent
+        ind.BackgroundTransparency = 1
+        ind.BorderSizePixel = 0
+        ind.Parent = btn
+        corner(ind, 1.5)
+        
+        tabButtons[tn] = btn
+        btn.Activated:Connect(function() selectTab(tn) end)
+        
+        -- Panel
+        local panel = Instance.new("ScrollingFrame")
+        panel.Name = tn .. "Panel"
+        panel.Size = UDim2.new(1, 0, 1, 0)
+        panel.BackgroundTransparency = 1
+        panel.BorderSizePixel = 0
+        panel.ScrollBarThickness = 4
+        panel.ScrollBarImageColor3 = C.accent
+        panel.CanvasSize = UDim2.new(0, 0, 0, 0)
+        panel.Visible = (tn == "Main")
+        panel.Parent = contentFrame
+        
+        local pad = Instance.new("UIPadding")
+        pad.PaddingTop = UDim.new(0, 4)
+        pad.PaddingBottom = UDim.new(0, 8)
+        pad.PaddingLeft = UDim.new(0, 2)
+        pad.PaddingRight = UDim.new(0, 8)
+        pad.Parent = panel
+        
+        local list = Instance.new("UIListLayout")
+        list.Padding = UDim.new(0, 8)
+        list.SortOrder = Enum.SortOrder.LayoutOrder
+        list.Parent = panel
+        list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+            panel.CanvasSize = UDim2.new(0, 0, 0, list.AbsoluteContentSize.Y + 16)
+        end)
+        
+        tabContents[tn] = panel
+    end
+    
+    -- Custom elements insertion API
+    local function addSectionHeader(tab, txt)
+        local h = Instance.new("TextLabel")
+        h.Size = UDim2.new(1, 0, 0, 20)
+        h.BackgroundTransparency = 1
+        h.Font = Enum.Font.GothamBold
+        h.TextSize = 10
+        h.TextXAlignment = Enum.TextXAlignment.Left
+        h.TextColor3 = C.header
+        h.Text = "  " .. string.upper(txt)
+        h.Parent = tabContents[tab]
+    end
+    
+    local function addButton(tab, txt, cb)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(1, 0, 0, 36)
+        b.BackgroundColor3 = C.surface
+        b.BorderSizePixel = 0
+        b.AutoButtonColor = false
+        b.Font = Enum.Font.GothamMedium
+        b.TextSize = 12
+        b.TextColor3 = C.text
+        b.Text = txt
+        b.Parent = tabContents[tab]
+        corner(b, 8)
+        stroke(b, C.border, 1)
+        
+        local function btnClick()
+            local oldC = b.BackgroundColor3
+            b.BackgroundColor3 = C.accent
+            task.wait(0.08)
+            b.BackgroundColor3 = oldC
+            pcall(cb)
+        end
+        b.Activated:Connect(btnClick)
+        
+        if not IS_MOBILE then
+            b.MouseEnter:Connect(function()
+                TweenService:Create(b, TweenInfo.new(0.15), {BackgroundColor3 = C.accentH}):Play()
+            end)
+            b.MouseLeave:Connect(function()
+                TweenService:Create(b, TweenInfo.new(0.15), {BackgroundColor3 = C.surface}):Play()
+            end)
+        end
+    end
+    
+    local function addToggle(tab, txt, defaultVal, cb)
+        local f = Instance.new("Frame")
+        f.Size = UDim2.new(1, 0, 0, 38)
+        f.BackgroundColor3 = C.surface
+        f.BorderSizePixel = 0
+        f.Parent = tabContents[tab]
+        corner(f, 8)
+        stroke(f, C.border, 1)
+        
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -60, 1, 0)
+        label.Position = UDim2.new(0, 12, 0, 0)
+        label.BackgroundTransparency = 1
+        label.Font = Enum.Font.GothamMedium
+        label.TextSize = 12
+        label.TextColor3 = C.text
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Text = txt
+        label.Parent = f
+        
+        local button = Instance.new("TextButton")
+        button.Size = UDim2.new(0, 36, 0, 18)
+        button.Position = UDim2.new(1, -48, 0.5, -9)
+        button.BackgroundColor3 = defaultVal and C.accent or C.bg
+        button.Text = ""
+        button.AutoButtonColor = false
+        button.Parent = f
+        corner(button, 9)
+        stroke(button, C.border, 1)
+        
+        local dot = Instance.new("Frame")
+        dot.Size = UDim2.new(0, 14, 0, 14)
+        dot.Position = defaultVal and UDim2.new(0, 20, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+        dot.BackgroundColor3 = C.text
+        dot.Parent = button
+        corner(dot, 7)
+        
+        local state = defaultVal
+        local function toggleClick()
+            state = not state
+            local targetColor = state and C.accent or C.bg
+            local targetPos = state and UDim2.new(0, 20, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+            
+            TweenService:Create(button, TweenInfo.new(0.2), {BackgroundColor3 = targetColor}):Play()
+            TweenService:Create(dot, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Position = targetPos}):Play()
+            
+            pcall(cb, state)
+        end
+        button.Activated:Connect(toggleClick)
+    end
+    
+    local function addTextBox(tab, txt, defaultVal, cb)
+        local f = Instance.new("Frame")
+        f.Size = UDim2.new(1, 0, 0, 38)
+        f.BackgroundColor3 = C.surface
+        f.BorderSizePixel = 0
+        f.Parent = tabContents[tab]
+        corner(f, 8)
+        stroke(f, C.border, 1)
+        
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -100, 1, 0)
+        label.Position = UDim2.new(0, 12, 0, 0)
+        label.BackgroundTransparency = 1
+        label.Font = Enum.Font.GothamMedium
+        label.TextSize = 12
+        label.TextColor3 = C.text
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Text = txt
+        label.Parent = f
+        
+        local box = Instance.new("TextBox")
+        box.Size = UDim2.new(0, 80, 0, 24)
+        box.Position = UDim2.new(1, -92, 0.5, -12)
+        box.BackgroundColor3 = C.bg
+        box.BorderSizePixel = 0
+        box.Font = Enum.Font.Gotham
+        box.TextSize = 11
+        box.TextColor3 = C.text
+        box.Text = tostring(defaultVal)
+        box.ClipsDescendants = true
+        box.Parent = f
+        corner(box, 6)
+        stroke(box, C.border, 1)
+        
+        box.FocusLost:Connect(function(enter)
+            pcall(cb, box.Text)
+        end)
+    end
+    
+    local function addDropdown(tab, txt, options, defaultVal, cb)
+        local f = Instance.new("Frame")
+        f.Size = UDim2.new(1, 0, 0, 38)
+        f.BackgroundColor3 = C.surface
+        f.BorderSizePixel = 0
+        f.Parent = tabContents[tab]
+        corner(f, 8)
+        stroke(f, C.border, 1)
+        
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -100, 1, 0)
+        label.Position = UDim2.new(0, 12, 0, 0)
+        label.BackgroundTransparency = 1
+        label.Font = Enum.Font.GothamMedium
+        label.TextSize = 12
+        label.TextColor3 = C.text
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Text = txt
+        label.Parent = f
+        
+        local currentVal = defaultVal
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0, 80, 0, 24)
+        btn.Position = UDim2.new(1, -92, 0.5, -12)
+        btn.BackgroundColor3 = C.bg
+        btn.BorderSizePixel = 0
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 11
+        btn.TextColor3 = C.accent
+        btn.Text = currentVal
+        btn.Parent = f
+        corner(btn, 6)
+        stroke(btn, C.border, 1)
+        
+        local dropFrame = Instance.new("Frame")
+        dropFrame.Size = UDim2.new(0, 100, 0, #options * 28 + 4)
+        dropFrame.Visible = false
+        dropFrame.BackgroundColor3 = C.surface2
+        dropFrame.BorderSizePixel = 0
+        dropFrame.ZIndex = 100
+        dropFrame.Parent = win
+        corner(dropFrame, 6)
+        stroke(dropFrame, C.border, 1)
+        
+        local list = Instance.new("UIListLayout")
+        list.Padding = UDim.new(0, 2)
+        list.Parent = dropFrame
+        
+        local pad = Instance.new("UIPadding")
+        pad.PaddingTop = UDim.new(0, 2)
+        pad.PaddingLeft = UDim.new(0, 2)
+        pad.PaddingRight = UDim.new(0, 2)
+        pad.Parent = dropFrame
+        
+        for _, opt in ipairs(options) do
+            local ob = Instance.new("TextButton")
+            ob.Size = UDim2.new(1, 0, 0, 24)
+            ob.BackgroundColor3 = C.surface
+            ob.BorderSizePixel = 0
+            ob.AutoButtonColor = false
+            ob.Font = Enum.Font.Gotham
+            ob.TextSize = 11
+            ob.TextColor3 = C.text
+            ob.Text = opt
+            ob.ZIndex = 101
+            ob.Parent = dropFrame
+            corner(ob, 4)
+            
+            local function optClick()
+                currentVal = opt
+                btn.Text = opt
+                dropFrame.Visible = false
+                pcall(cb, opt)
+            end
+            ob.Activated:Connect(optClick)
+            
+            if not IS_MOBILE then
+                ob.MouseEnter:Connect(function()
+                    ob.BackgroundColor3 = C.accentH
+                end)
+                ob.MouseLeave:Connect(function()
+                    ob.BackgroundColor3 = C.surface
+                end)
+            end
+        end
+        
+        local function dropBtnClick()
+            dropFrame.Visible = not dropFrame.Visible
+            if dropFrame.Visible then
+                local absPos = btn.AbsolutePosition
+                local winPos = win.AbsolutePosition
+                dropFrame.Position = UDim2.new(0, absPos.X - winPos.X - 10, 0, absPos.Y - winPos.Y + 26)
+            end
+        end
+        btn.Activated:Connect(dropBtnClick)
+        
+        UserInputService.InputBegan:Connect(function(input, proc)
+            if proc then return end
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                task.wait()
+                local obj = input.Target
+                local inDropdown = false
+                local function check(p)
+                    if not p then return end
+                    if p == dropFrame or p == btn then inDropdown = true; return end
+                    check(p.Parent)
+                end
+                check(obj)
+                if not inDropdown then
+                    dropFrame.Visible = false
+                end
+            end
+        end)
+    end
+    
+    local function addKeybind(tab, txt, defaultKey, cb)
+        local f = Instance.new("Frame")
+        f.Size = UDim2.new(1, 0, 0, 38)
+        f.BackgroundColor3 = C.surface
+        f.BorderSizePixel = 0
+        f.Parent = tabContents[tab]
+        corner(f, 8)
+        stroke(f, C.border, 1)
+        
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -100, 1, 0)
+        label.Position = UDim2.new(0, 12, 0, 0)
+        label.BackgroundTransparency = 1
+        label.Font = Enum.Font.GothamMedium
+        label.TextSize = 12
+        label.TextColor3 = C.text
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Text = txt
+        label.Parent = f
+        
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0, 80, 0, 24)
+        btn.Position = UDim2.new(1, -92, 0.5, -12)
+        btn.BackgroundColor3 = C.bg
+        btn.BorderSizePixel = 0
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 11
+        btn.TextColor3 = C.accent
+        btn.Text = defaultKey.Name
+        btn.AutoButtonColor = false
+        btn.Parent = f
+        corner(btn, 6)
+        stroke(btn, C.border, 1)
+        
+        local listening = false
+        local con
+        local function keybindClick()
+            if listening or IS_MOBILE then return end
+            listening = true
+            btn.BackgroundColor3 = Color3.fromRGB(220, 80, 80)
+            btn.Text = "..."
+            local oldC = btn.BackgroundColor3
+            con = UserInputService.InputBegan:Connect(function(input, proc)
+                if proc then return end
+                if input.KeyCode ~= Enum.KeyCode.Unknown then
+                    listening = false
+                    con:Disconnect()
+                    btn.BackgroundColor3 = C.bg
+                    btn.Text = input.KeyCode.Name
+                    minimizeKey = input.KeyCode
+                    pcall(cb, input.KeyCode)
+                end
+            end)
+        end
+        btn.Activated:Connect(keybindClick)
+        
+        if not IS_MOBILE then
+            btn.MouseEnter:Connect(function()
+                if not listening then
+                    TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = C.accentH}):Play()
+                end
+            end)
+            btn.MouseLeave:Connect(function()
+                if not listening then
+                    TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = C.bg}):Play()
+                end
+            end)
+        end
+    end
+    
+    -- Populate Tab Contents
+    
+    -- Settings Tab
+    addSectionHeader("Settings", "Keybinds")
+    addKeybind("Settings", "Minimize Keybind", minimizeKey, function(key)
+        minimizeKey = key
+    end)
+    
+    -- Main Tab
+    addSectionHeader("Main", "General")
+    addButton("Main", "Join Discord Server", function()
+        safeSetClipboard(DISCORD_INVITE)
+        pcall(function()
+            local guiService = game:GetService("GuiService")
+            if guiService and guiService.OpenBrowserWindow then
+                guiService:OpenBrowserWindow(DISCORD_INVITE)
+            end
+        end)
+        notify("Tesla.gg", "Discord invite link: " .. DISCORD_INVITE, 3)
+    end)
+    addButton("Main", "Load Infinite Yield", loadInfiniteYield)
+    addButton("Main", "Open Infinite Yield UI", function()
+        pcall(function()
+            if type(_G.IY) == "table" and type(_G.IY.UI) == "function" then
+                _G.IY.UI()
+            else
+                loadInfiniteYield()
+            end
+        end)
+    end)
+    addButton("Main", "Give Classic BTools", giveBtools)
+    
+    addSectionHeader("Main", "Automation Tools")
+    addToggle("Main", "Auto Clicker", false, function(v)
+        autoClickerEnabled = v
+        notify("Automation", "Auto Clicker " .. (v and "ON" or "OFF"), 2)
+    end)
+    addTextBox("Main", "Click Interval (sec)", autoClickerDelay, function(t)
+        local n = tonumber(t)
+        if n and n >= 0.01 then autoClickerDelay = n; notify("Automation", "Click rate: " .. n .. "s", 2) end
+    end)
+    addToggle("Main", "Auto Key Presser", false, function(v)
+        autoKeyEnabled = v
+        notify("Automation", "Auto Key Presser " .. (v and "ON" or "OFF"), 2)
+    end)
+    addTextBox("Main", "Target Key", autoKeyString, function(t)
+        if t and #t > 0 then autoKeyString = t; notify("Automation", "Target key: " .. t:upper(), 2) end
+    end)
+    addTextBox("Main", "Key Interval (sec)", autoKeyDelay, function(t)
+        local n = tonumber(t)
+        if n and n >= 0.1 then autoKeyDelay = n; notify("Automation", "Key rate: " .. n .. "s", 2) end
+    end)
+    addToggle("Main", "Auto-Collect Items (nearby)", false, function(v)
+        autoCollectEnabled = v
+        notify("Automation", "Auto-Collect " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Main", "Auto-Farm (ClickDetectors)", false, function(v)
+        autoFarmEnabled = v
+        notify("Automation", "Auto-Farm " .. (v and "ON" or "OFF"), 2)
+    end)
+    
+    -- Movement Tab
+    addSectionHeader("Movement", "Toggles")
+    addToggle("Movement", "Enable Fly", false, function(v)
+        enableFly(v)
+        notify("Movement", "Fly " .. (v and "Enabled" or "Disabled"), 2)
+    end)
+    addToggle("Movement", "Enable NoClip", false, function(v)
+        noclipEnabled = v
+        if not v then pcall(function()
+            local char = LocalPlayer.Character
+            for _, p in ipairs(char:GetDescendants()) do if p:IsA("BasePart") then p.CanCollide = true end end
+        end) end
+        notify("Movement", "Noclip " .. (v and "Enabled" or "Disabled"), 2)
+    end)
+    addToggle("Movement", "Infinite Jump", false, function(v)
+        infiniteJump(v)
+    end)
+    addToggle("Movement", "Lock WalkSpeed", false, function(v)
+        walkspeedEnabled = v
+        notify("Movement", "WS Lock " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Movement", "Lock JumpPower", false, function(v)
+        jumppowerEnabled = v
+        notify("Movement", "JP Lock " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Movement", "Click Teleport (Ctrl + Click)", false, function(v)
+        clickTpEnabled = v
+        notify("Movement", "Click TP " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Movement", "Spinbot", false, function(v)
+        spinbotEnabled = v
+        notify("Movement", "Spinbot " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Movement", "Anti-Sit Mode", false, function(v)
+        antiSitEnabled = v
+        notify("Movement", "Anti-Sit " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Movement", "Vehicle Speed Multiplier", false, function(v)
+        carSpeedEnabled = v
+        notify("Movement", "Vehicle Boost " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Movement", "B-Hop (Auto-Jump)", false, function(v)
+        bhopEnabled = v
+        notify("Movement", "B-Hop " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Movement", "No Fall Damage", false, function(v)
+        noFallDmgEnabled = v
+        notify("Movement", "No Fall Dmg " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Movement", "Water Walk", false, function(v)
+        waterWalkEnabled = v
+        notify("Movement", "Water Walk " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Movement", "Teleport to Mouse (T key)", false, function(v)
+        tpCursorEnabled = v
+        notify("Movement", "TP Cursor " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Movement", "Anti-Void Protection", false, function(v)
+        antiVoidEnabled = v
+        notify("Movement", "Anti-Void " .. (v and "ON" or "OFF"), 2)
+    end)
+    
+    addSectionHeader("Movement", "Settings")
+    addTextBox("Movement", "Fly Speed multiplier", flySpeed, function(t)
+        local n = tonumber(t)
+        if n then flySpeed = n; notify("Movement", "Fly Speed set to " .. n, 2) end
+    end)
+    addTextBox("Movement", "WalkSpeed value", targetWalkspeed, function(t)
+        local n = tonumber(t)
+        if n then targetWalkspeed = n; notify("Movement", "WS Target set to " .. n, 2) end
+    end)
+    addTextBox("Movement", "JumpPower value", targetJumppower, function(t)
+        local n = tonumber(t)
+        if n then targetJumppower = n; notify("Movement", "JP Target set to " .. n, 2) end
+    end)
+    addTextBox("Movement", "Gravity level", 196.2, function(t)
+        local n = tonumber(t)
+        if n and Workspace then Workspace.Gravity = n; notify("Movement", "Gravity set to " .. n, 2) end
+    end)
+    addTextBox("Movement", "HipHeight offset", 0, function(t)
+        local n = tonumber(t)
+        local hum = getHumanoid(LocalPlayer)
+        if n and hum then hum.HipHeight = n; notify("Movement", "HipHeight set to " .. n, 2) end
+    end)
+    addTextBox("Movement", "Spinbot Speed", spinSpeed, function(t)
+        local n = tonumber(t)
+        if n then spinSpeed = n; notify("Movement", "Spinbot Speed set to " .. n, 2) end
+    end)
+    addTextBox("Movement", "Vehicle Speed Target", carSpeedValue, function(t)
+        local n = tonumber(t)
+        if n then carSpeedValue = n; notify("Movement", "Vehicle target speed: " .. n, 2) end
+    end)
+    
+
+    
+    -- Combat Tab
+    addSectionHeader("Trolling", "Automation")
+    addToggle("Trolling", "Auto Heal (use healing items)", false, function(v)
+        autoHealEnabled = v
+        notify("Trolling", "Auto Heal " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Trolling", "Auto Parry (anti-ragdoll)", false, function(v)
+        autoParryEnabled = v
+        notify("Trolling", "Auto Parry " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Trolling", "Auto Block (block near enemy)", false, function(v)
+        autoBlockEnabled = v
+        notify("Trolling", "Auto Block " .. (v and "ON" or "OFF"), 2)
+    end)
+    addSectionHeader("Trolling", "Hitbox")
+    addToggle("Trolling", "Hitbox Expander", false, function(v)
+        hitboxesExpanded = v
+        updateHitboxes()
+        notify("Trolling", "Hitboxes " .. (v and "Expanded" or "Restored"), 2)
+    end)
+    addTextBox("Trolling", "Hitbox Extender Size", hitboxSize, function(t)
+        local n = tonumber(t)
+        if n then 
+            hitboxSize = n 
+            if hitboxesExpanded then updateHitboxes() end
+            notify("Trolling", "Hitbox Size set to " .. n, 2) 
+        end
+    end)
+    
+    addSectionHeader("Trolling", "Target Utilities")
+    addButton("Trolling", "Kill All Players (FE Local)", killAllHumanoids)
+    addButton("Trolling", "Kill Target (Hover & Click)", killTarget)
+    addButton("Trolling", "Teleport to Closest Player", function()
+        local c = getClosestPlayer()
+        if c then teleportToPlayer(c.Name) else notify("Trolling", "No player found", 2) end
+    end)
+    addButton("Trolling", "Teleport to Random Player", teleportToRandom)
+    
+    -- Aim Tab
+    addSectionHeader("Aim", "Aimbot Setup")
+    addToggle("Aim", "Camera Lock Aimbot (RMB)", false, function(v)
+        aimbotEnabled = v
+        notify("Aim", "Aimbot " .. (v and "ON" or "OFF"), 2)
+    end)
+    addDropdown("Aim", "Aim Hit Part", {"Head", "Torso", "HumanoidRootPart", "Random"}, aimHitPart, function(v)
+        aimHitPart = v
+        notify("Aim", "Hit Part: " .. v, 2)
+    end)
+    addToggle("Aim", "Team Check (skip teammates)", false, function(v)
+        teamCheckEnabled = v
+        notify("Aim", "Team Check " .. (v and "ON" or "OFF"), 2)
+    end)
+    addTextBox("Aim", "Prediction (seconds)", aimPrediction, function(t)
+        local n = tonumber(t)
+        if n and n >= 0 and n <= 1 then aimPrediction = n; notify("Aim", "Prediction set to " .. n, 2) end
+    end)
+    
+    addSectionHeader("Aim", "Triggerbot")
+    addToggle("Aim", "Triggerbot", false, function(v)
+        triggerbotEnabled = v
+        notify("Aim", "Triggerbot " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Aim", "Silent Aim (no camera move)", false, function(v)
+        silentAimEnabled = v
+        notify("Aim", "Silent Aim " .. (v and "ON" or "OFF"), 2)
+    end)
+    
+    addSectionHeader("Aim", "Weapon Control")
+    addToggle("Aim", "No Recoil", false, function(v)
+        noRecoilEnabled = v
+        notify("Aim", "No Recoil " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Aim", "No Spread", false, function(v)
+        noSpreadEnabled = v
+        notify("Aim", "No Spread " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Aim", "Auto Weapon Swap", false, function(v)
+        autoWeaponEnabled = v
+        notify("Aim", "Auto Weapon " .. (v and "ON" or "OFF"), 2)
+    end)
+    
+    addSectionHeader("Aim", "Crosshair")
+    addToggle("Aim", "Draw Center Crosshair", false, toggleCrosshair)
+    addTextBox("Aim", "Crosshair Size (px)", crosshairSize, function(t)
+        local n = tonumber(t)
+        if n then crosshairSize = clamp(math.floor(n), 4, 64); rebuildCrosshair(); notify("Aim", "Crosshair Size: " .. n, 2) end
+    end)
+    addTextBox("Aim", "Crosshair Color (R,G,B)", "16,185,129", function(t)
+        local r, g, b = t:match("(%d+),(%d+),(%d+)")
+        if r and g and b then
+            crosshairColor = Color3.fromRGB(tonumber(r), tonumber(g), tonumber(b))
+            rebuildCrosshair()
+            notify("Aim", "Crosshair color updated", 2)
+        end
+    end)
+    
+    -- Trolling Tab
+    addSectionHeader("Trolling", "Actions")
+    addToggle("Trolling", "Fling All", false, function(v)
+        flingAllEnabled = v
+        _G.TeslaFlingAllActive = v
+        if v then
+            task.spawn(function()
+                pcall(function()
+                    local root = getRootPart(LocalPlayer)
+                    if root and not root:FindFirstChild("TeslaFlingAllAV") then
+                        local av = Instance.new("BodyAngularVelocity")
+                        av.Name = "TeslaFlingAllAV"
+                        av.AngularVelocity = Vector3.new(0, 99999, 0)
+                        av.MaxTorque = Vector3.new(0, math.huge, 0)
+                        av.P = math.huge
+                        av.Parent = root
+                        flingAllBodyAV = av
+                    end
+                end)
+                while _G.TeslaFlingAllActive do
+                    pcall(function()
+                        local char = LocalPlayer.Character
+                        local root = getRootPart(LocalPlayer)
+                        local hum = getHumanoid(LocalPlayer)
+                        if not char or not root or not hum then return end
+                        setNoclip(true)
+                        for _, child in pairs(char:GetDescendants()) do
+                            if child:IsA("BasePart") then
+                                child.CustomPhysicalProperties = PhysicalProperties.new(100, 0.3, 0.5)
+                                child.CanCollide = false
+                                child.Massless = true
+                            end
+                        end
+                    end)
+                    local targets = {}
+                    for _, p in ipairs(Players:GetPlayers()) do
+                        if p ~= LocalPlayer and getRootPart(p) then
+                            targets[#targets+1] = p
+                        end
+                    end
+                    for _, target in ipairs(targets) do
+                        if not _G.TeslaFlingAllActive then break end
+                        local tr = getRootPart(target)
+                        if tr then
+                            local myRoot = getRootPart(LocalPlayer)
+                            if myRoot then
+                                myRoot.CFrame = CFrame.new(tr.Position + Vector3.new(0, 3, 0))
+                            end
+                            for _ = 1, 15 do
+                                if not _G.TeslaFlingAllActive then break end
+                                task.wait(0.1)
+                                if myRoot and tr and tr.Parent then
+                                    myRoot.CFrame = CFrame.new(tr.Position + Vector3.new(0, 3, 0))
+                                end
+                            end
+                        end
+                    end
+                    task.wait(1)
+                end
+                flingAllEnabled = false
+                setNoclip(false)
+                pcall(function()
+                    local char = LocalPlayer.Character
+                    if flingAllBodyAV and flingAllBodyAV.Parent then flingAllBodyAV:Destroy() end
+                    flingAllBodyAV = nil
+                    if char then
+                        for _, child in pairs(char:GetDescendants()) do
+                            if child:IsA("BasePart") then
+                                child.CustomPhysicalProperties = PhysicalProperties.new(0.7, 0.3, 0.5)
+                            end
+                        end
+                    end
+                end)
+            end)
+        else
+            _G.TeslaFlingAllActive = false
+        end
+        notify("Trolling", "Fling All " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Trolling", "Grab Player (click target)", false, function(v)
+        _G.TeslaGrab = v
+        notify("Trolling", "Grab Player " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Trolling", "Loop Bring (all players)", false, function(v)
+        loopBringEnabled = v
+        notify("Trolling", "Loop Bring " .. (v and "ON" or "OFF") .. " (Local Visual)", 2)
+    end)
+    
+    addSectionHeader("Trolling", "Fling Features")
+    addToggle("Trolling", "Spin Fling (BodyAV)", false, function(v)
+        flingEnabled = v
+        if v then
+            pcall(function()
+                local char = LocalPlayer.Character
+                local root = getRootPart(LocalPlayer)
+                local hum = getHumanoid(LocalPlayer)
+                if not char or not root or not hum then return end
+                setNoclip(true)
+                for _, child in pairs(char:GetDescendants()) do
+                    if child:IsA("BasePart") then
+                        child.CustomPhysicalProperties = PhysicalProperties.new(100, 0.3, 0.5)
+                        child.CanCollide = false
+                        child.Massless = true
+                    end
+                end
+                flingBodyAV = Instance.new("BodyAngularVelocity")
+                flingBodyAV.Name = "TeslaFlingAV"
+                flingBodyAV.Parent = root
+                flingBodyAV.AngularVelocity = Vector3.new(0, 99999, 0)
+                flingBodyAV.MaxTorque = Vector3.new(0, math.huge, 0)
+                flingBodyAV.P = math.huge
+                hum.Name = "TeslaFlingHum"
+            end)
+        else
+            pcall(function()
+                setNoclip(false)
+                if flingBodyAV and flingBodyAV.Parent then flingBodyAV:Destroy() end
+                flingBodyAV = nil
+                local char = LocalPlayer.Character
+                if char then
+                    for _, child in pairs(char:GetDescendants()) do
+                        if child:IsA("BasePart") then
+                            child.CustomPhysicalProperties = PhysicalProperties.new(0.7, 0.3, 0.5)
+                        end
+                    end
+                end
+            end)
+        end
+        notify("Trolling", "Spin Fling " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Trolling", "Walk Fling (velocity spam)", false, function(v)
+        walkflingEnabled = v
+        if v then
+            setNoclip(true)
+        else
+            setNoclip(true)
+            task.spawn(function()
+                pcall(function()
+                    local r = getRootPart(LocalPlayer)
+                    if r then
+                        r.Velocity = Vector3.new(0, 0, 0)
+                    end
+                end)
+                task.wait(0.5)
+                setNoclip(false)
+            end)
+        end
+        notify("Trolling", "Walk Fling " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Trolling", "Fly Fling (fly + fling)", false, function(v)
+        flyflingEnabled = v
+        if v then
+            enableFly(true)
+            walkflingEnabled = true
+        else
+            enableFly(false)
+            walkflingEnabled = false
+            pcall(function()
+                local r = getRootPart(LocalPlayer)
+                if r then r.Velocity = Vector3.new(0,0,0) end
+            end)
+        end
+        notify("Trolling", "Fly Fling " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Trolling", "Anti-Fling Protection", false, function(v)
+        antiflingEnabled = v
+        notify("Trolling", "Anti-Fling " .. (v and "ON" or "OFF"), 2)
+    end)
+    
+    addSectionHeader("Trolling", "One-Click Actions")
+    addButton("Trolling", "Bring All (teleport to me)", function()
+        local r = getRootPart(LocalPlayer)
+        if not r then return end
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local pr = getRootPart(p)
+                if pr then
+                    local ok = pcall(function()
+                        pr.CFrame = r.CFrame * CFrame.new(0, 4, 0)
+                    end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Brought " .. count .. " players (Local Visual)", 2)
+    end)
+    addButton("Trolling", "Send All (launch away)", function()
+        local r = getRootPart(LocalPlayer)
+        if not r then return end
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local pr = getRootPart(p)
+                if pr then
+                    local ok = pcall(function()
+                        pr.CFrame = CFrame.new(pr.Position.X + math.random(-300, 300), -100, pr.Position.Z + math.random(-300, 300))
+                    end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Sent " .. count .. " players", 2)
+    end)
+    addButton("Trolling", "Sit All Players", function()
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local h = getHumanoid(p)
+                if h then
+                    local ok = pcall(function() h.Sit = true end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Sat " .. count .. " players", 2)
+    end)
+    addButton("Trolling", "Freeze All", function()
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local pr = getRootPart(p)
+                if pr then
+                    local ok = pcall(function() pr.Anchored = true end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Froze " .. count .. " players", 2)
+    end)
+    addButton("Trolling", "Unfreeze All", function()
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local pr = getRootPart(p)
+                if pr then
+                    local ok = pcall(function() pr.Anchored = false end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Unfroze " .. count .. " players", 2)
+    end)
+    addButton("Trolling", "Explode All", function()
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local pr = getRootPart(p)
+                if pr then
+                    local ok = pcall(function()
+                        local e = Instance.new("Explosion")
+                        e.Position = pr.Position
+                        e.BlastRadius = 12
+                        e.BlastPressure = 100000
+                        e.DestroyJointRadiusPercent = 1
+                        e.Parent = Workspace
+                    end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Exploded " .. count .. " players", 2)
+    end)
+    addButton("Trolling", "Noclip All Parts", function()
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local c = getCharacter(p)
+                if c then
+                    for _, v in pairs(c:GetChildren()) do
+                        local ok = pcall(function()
+                            if v:IsA("BasePart") then v.CanCollide = false end
+                        end)
+                        if ok then count = count + 1 end
+                    end
+                end
+            end
+        end
+        notify("Trolling", "Noclipped " .. count .. " parts", 2)
+    end)
+    addButton("Trolling", "Remove All Limbs", function()
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local c = getCharacter(p)
+                if c then
+                    for _, v in pairs(c:GetChildren()) do
+                        local ok = pcall(function()
+                            if v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" and v.Name ~= "Head" then
+                                v:Destroy()
+                                count = count + 1
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+        notify("Trolling", "Removed " .. count .. " limbs", 2)
+    end)
+    addButton("Trolling", "Jail All (box trap)", function()
+        local r = getRootPart(LocalPlayer)
+        if not r then return end
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local pr = getRootPart(p)
+                local pt = getCharacter(p)
+                if pr and pt then
+                    local ok = pcall(function()
+                        local jail = Instance.new("Part")
+                        jail.Size = Vector3.new(20, 20, 20)
+                        jail.CFrame = pr.CFrame
+                        jail.Anchored = true
+                        jail.Transparency = 0.5
+                        jail.CanCollide = true
+                        jail.Material = Enum.Material.Neon
+                        jail.BrickColor = BrickColor.new("Deep blue")
+                        jail.Parent = Workspace
+                        jail.Name = "TeslaJail_" .. p.Name
+                        local function addWall(pos, size)
+                            local w = Instance.new("Part")
+                            w.Size = size
+                            w.CFrame = pos
+                            w.Anchored = true
+                            w.Material = Enum.Material.Neon
+                            w.BrickColor = BrickColor.new("Deep blue")
+                            w.Parent = jail
+                        end
+                        addWall(jail.CFrame * CFrame.new(0, 10, 0), Vector3.new(20, 1, 20))
+                        addWall(jail.CFrame * CFrame.new(0, -10, 0), Vector3.new(20, 1, 20))
+                        addWall(jail.CFrame * CFrame.new(10, 0, 0), Vector3.new(1, 20, 20))
+                        addWall(jail.CFrame * CFrame.new(-10, 0, 0), Vector3.new(1, 20, 20))
+                        addWall(jail.CFrame * CFrame.new(0, 0, 10), Vector3.new(20, 20, 1))
+                        addWall(jail.CFrame * CFrame.new(0, 0, -10), Vector3.new(20, 20, 1))
+                        pr.CFrame = jail.CFrame
+                    end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Jailed " .. count .. " players", 2)
+    end)
+    addButton("Trolling", "Unjail All", function()
+        local count = 0
+        for _, v in pairs(Workspace:GetChildren()) do
+            if v.Name and v.Name:find("TeslaJail_") then
+                local ok = pcall(function() v:Destroy() end)
+                if ok then count = count + 1 end
+            end
+        end
+        notify("Trolling", "Destroyed " .. count .. " jails", 2)
+    end)
+    
+    addSectionHeader("Trolling", "Annoy")
+    addButton("Trolling", "Infect All (follow you)", function()
+        local r = getRootPart(LocalPlayer)
+        if not r then return end
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local h = getHumanoid(p)
+                if h then
+                    local ok = pcall(function()
+                        h:MoveTo(r.Position + Vector3.new(math.random(-3, 3), 0, math.random(-3, 3)))
+                        h.MoveToFinished:Connect(function() end)
+                    end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Infecting " .. count .. " players", 2)
+    end)
+    addButton("Trolling", "Spin Others (LAUNCH)", function()
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local root = getRootPart(p)
+                if root then
+                    local ok = pcall(function()
+                        local av = Instance.new("BodyAngularVelocity")
+                        av.Name = "TeslaSpinAV"
+                        av.AngularVelocity = Vector3.new(0, 99999, 0)
+                        av.MaxTorque = Vector3.new(0, math.huge, 0)
+                        av.P = math.huge
+                        av.Parent = root
+                        task.delay(3, function()
+                            if av and av.Parent then av:Destroy() end
+                        end)
+                    end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Spinning " .. count .. " players", 2)
+    end)
+    addButton("Trolling", "Forcefield All", function()
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local c = getCharacter(p)
+                if c and not c:FindFirstChildOfClass("ForceField") then
+                    local ok = pcall(function()
+                        local ff = Instance.new("ForceField")
+                        ff.Visible = true
+                        ff.Parent = c
+                    end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Forcefielded " .. count .. " players", 2)
+    end)
+    addButton("Trolling", "Fire All", function()
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local c = getCharacter(p)
+                if c then
+                    local ok = pcall(function()
+                        local fire = Instance.new("Fire")
+                        fire.Parent = c:FindFirstChild("Head") or c:FindFirstChildWhichIsA("BasePart")
+                    end)
+                    if ok then count = count + 1 end
+                end
+            end
+        end
+        notify("Trolling", "Set " .. count .. " players on fire", 2)
+    end)
+    addButton("Trolling", "Swap All (random shuffle)", function()
+        local roots = {}
+        local r = getRootPart(LocalPlayer)
+        if not r then return end
+        for _, p in ipairs(Players:GetPlayers()) do
+            local pr = getRootPart(p)
+            if pr then
+                roots[p] = pr.CFrame
+            end
+        end
+        local players = {}
+        for p, _ in pairs(roots) do players[#players+1] = p end
+        for i = #players, 2, -1 do
+            local j = math.random(i)
+            players[i], players[j] = players[j], players[i]
+        end
+        local count = 0
+        for i, p in ipairs(players) do
+            local target = players[i % #players + 1]
+            local pr = getRootPart(p)
+            local tr = roots[target]
+            if pr and tr then
+                local ok = pcall(function() pr.CFrame = tr end)
+                if ok then count = count + 1 end
+            end
+        end
+        notify("Trolling", "Swapped " .. count .. " players", 2)
+    end)
+    addButton("Trolling", "Lag All (spawn parts)", function()
+        local count = 0
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                local pr = getRootPart(p)
+                if pr then
+                    for _ = 1, 8 do
+                        local ok = pcall(function()
+                            local part = Instance.new("Part")
+                            part.Size = Vector3.new(2, 2, 2)
+                            part.CFrame = pr.CFrame * CFrame.new(math.random(-8, 8), math.random(0, 8), math.random(-8, 8))
+                            part.Velocity = Vector3.new(math.random(-100, 100), math.random(0, 100), math.random(-100, 100))
+                            part.Anchored = false
+                            part.BrickColor = BrickColor.random()
+                            part.Material = Enum.Material.Neon
+                            part.Parent = Workspace
+                            task.delay(5, function()
+                                if part and part.Parent then part:Destroy() end
+                            end)
+                            count = count + 1
+                        end)
+                    end
+                end
+            end
+        end
+        notify("Trolling", "Spawned " .. count .. " lag parts", 2)
+    end)
+    
+    -- Visuals Tab
+    addSectionHeader("Visuals", "ESP Options")
+    addToggle("Visuals", "Name ESP (Billboard)", false, toggleEsp)
+    addToggle("Visuals", "Box ESP (3D Outline)", false, toggleBoxEsp)
+    addToggle("Visuals", "Tracer ESP (Laser Links)", false, toggleTracerEsp)
+    addToggle("Visuals", "Highlight Chams", false, toggleChams)
+    addToggle("Visuals", "Rainbow Chams Mode", false, function(v)
+        rainbowChamsEnabled = v
+        if v then chamsEnabled = true end
+        notify("Visuals", "Rainbow Chams " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "ESP Team Check", false, function(v)
+        espTeamCheck = v
+        notify("Visuals", "ESP Team Check " .. (v and "ON" or "OFF"), 2)
+    end)
+    
+    addSectionHeader("Visuals", "Overlays")
+    addToggle("Visuals", "Show Watermark", false, function(v)
+        watermarkEnabled = v
+        notify("Visuals", "Watermark " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "No Gravity", false, function(v)
+        noGravityEnabled = v
+        notify("Visuals", "No Gravity " .. (v and "ON" or "OFF"), 2)
+    end)
+    
+    addSectionHeader("Visuals", "Camera & Environment")
+    addToggle("Visuals", "Full Bright", false, setFullBright)
+    addToggle("Visuals", "Disable Game Fog", false, toggleNoFog)
+    addToggle("Visuals", "Anti-Blind Effect removal", false, function(v)
+        antiBlindEnabled = v
+        notify("Visuals", "Anti-Blind " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "Local Camera Wall Noclip", false, function(v)
+        LocalPlayer.DevCameraOcclusionMode = v and Enum.DevCameraOcclusionMode.Invisicam or Enum.DevCameraOcclusionMode.Zoom
+        notify("Visuals", "Camera Noclip " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "Wall Transparency (X-Ray)", false, function(v)
+        wallTransEnabled = v
+        notify("Visuals", "X-Ray " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "Object ESP (collectibles)", false, function(v)
+        toggleObjectEsp(v)
+        notify("Visuals", "Object ESP " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "Glow on Target Player", false, function(v)
+        glowTargetEnabled = v
+        notify("Visuals", "Glow Target " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "Off-Screen Player Arrows", false, function(v)
+        offscreenArrowsEnabled = v
+        notify("Visuals", "Arrows " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "Player List Overlay", false, function(v)
+        playerListEnabled = v
+        notify("Visuals", "Player List " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "Speedometer", false, function(v)
+        speedometerEnabled = v
+        notify("Visuals", "Speedometer " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "FPS + Ping Monitor", false, function(v)
+        fpsMonitorEnabled = v
+        notify("Visuals", "FPS Monitor " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Visuals", "Player Tracker (face player)", false, function(v)
+        setTrackerEnabled(v)
+        notify("Visuals", "Tracker " .. (v and "ON" or "OFF"), 2)
+    end)
+    addTextBox("Visuals", "Track Player Name", trackPlayerName, function(t)
+        if t and #t > 0 then trackPlayerName = t end
+    end)
+    
+    addTextBox("Visuals", "Camera Field of View (FOV)", 70, function(t)
+        local n = tonumber(t)
+        if n and n >= 30 and n <= 140 then setFov(n); notify("Visuals", "FOV set to " .. n, 2) end
+    end)
+    addTextBox("Visuals", "Local Player Transparency", 0, function(t)
+        local n = tonumber(t)
+        if n and n >= 0 and n <= 1 then
+            localTransparency = n
+            notify("Visuals", "Local Transparency set to " .. n, 2)
+        end
+    end)
+    addTextBox("Visuals", "Environment TimeOfDay", "12:00:00", function(t)
+        if Lighting then 
+            local ok = pcall(function() Lighting.TimeOfDay = t end)
+            if ok then notify("Visuals", "TimeOfDay set to " .. t, 2) end
+        end
+    end)
+    
+    addSectionHeader("Visuals", "Reset")
+    addButton("Visuals", "Cleanup Visuals", function()
+        cleanupVisuals()
+        notify("Visuals", "All visual features reset.", 2)
+    end)
+    
+    -- Utility Tab
+    addSectionHeader("Utility", "System Options")
+    addToggle("Utility", "Prevent AFK Idle Kick", false, antiAfk)
+    addToggle("Utility", "Chat Spammer", false, function(v)
+        spammerEnabled = v
+        notify("Utility", "Spammer " .. (v and "ON" or "OFF"), 2)
+    end)
+    addTextBox("Utility", "Spammer Message", spammerText, function(t)
+        if t and #t > 0 then spammerText = t; notify("Utility", "Message updated.", 2) end
+    end)
+    addTextBox("Utility", "Spammer Delay (sec)", spammerDelay, function(t)
+        local n = tonumber(t)
+        if n and n >= 0.5 then spammerDelay = n; notify("Utility", "Delay updated to " .. n .. "s", 2) end
+    end)
+    
+    addSectionHeader("Utility", "Bypasses & Protection")
+    addToggle("Utility", "Ctrl + Click Delete Tool", false, function(v)
+        clickDestroyEnabled = v
+        notify("Utility", "Ctrl+Click Delete " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Utility", "Anti-Ragdoll Mode", false, function(v)
+        antiRagdollEnabled = v
+        notify("Utility", "Anti-Ragdoll " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Utility", "Anti-Freeze Protection", false, function(v)
+        antiFreezeEnabled = v
+        notify("Utility", "Anti-Freeze " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Utility", "Local Player Invisible (FE Local)", false, function(v)
+        localInvisible = v
+        notify("Utility", "Local Invisibility " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Utility", "Local Headless Mode (Local Only)", false, function(v)
+        headlessEnabled = v
+        notify("Utility", "Headless " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Utility", "Remove Local Limbs (Local Only)", false, function(v)
+        noLimbsEnabled = v
+        notify("Utility", "Limb remover " .. (v and "ON" or "OFF"), 2)
+    end)
+    addToggle("Utility", "Show/Hide Game Chat Window", true, toggleChat)
+    addToggle("Utility", "Unlock Mouse Cursor", false, function(v)
+        unlockMouse(v)
+    end)
+    
+    addSectionHeader("Utility", "Shortcuts")
+    addButton("Utility", "Copy Current Coordinates", copyPosition)
+    addButton("Utility", "Copy Game PlaceID", copyPlaceId)
+    addButton("Utility", "Copy Server JobID", copyJobId)
+    addButton("Utility", "FPS Boost (Reduce Graphics)", boostFps)
+    addButton("Utility", "FPS Heavy Boost (Remove Particles)", boostFPSHeavy)
+    addButton("Utility", "Destroy All Seat Blocks", destroySeats)
+    addButton("Utility", "Teleport to Spawnpoint", teleportToSpawn)
+    addButton("Utility", "Server Hop (Standard)", serverHop)
+    addButton("Utility", "Server Hop (Empty Lobby)", serverHopEmpty)
+    addButton("Utility", "Rejoin Current Server", rejoinServer)
+    
+    selectTab("Main")
+    
+    -- Title bar buttons (TextButtons parented to win, no interference with toggles)
+    local function makeTeslaBtn(txt, xOff, color, cb)
+        local bSize = IS_MOBILE and 32 or 26
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0, bSize, 0, bSize)
+        btn.Position = UDim2.new(1, xOff, 0, 6)
+        btn.BackgroundColor3 = color
+        btn.BorderSizePixel = 0
+        btn.ZIndex = 100
+        btn.AutoButtonColor = false
+        btn.Text = ""
+        btn.Parent = win
+        corner(btn, IS_MOBILE and 8 or 7)
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, 0, 1, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = txt
+        lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = IS_MOBILE and 18 or 16
+        lbl.ZIndex = 100
+        lbl.Parent = btn
+        local function btnClick()
+            btn.BackgroundColor3 = Color3.new(1, 1, 1)
+            task.spawn(function()
+                task.wait(0.15)
+                if btn and btn.Parent then btn.BackgroundColor3 = color end
+            end)
+            pcall(cb)
+        end
+        btn.Activated:Connect(btnClick)
+        table.insert(TeslaBtnList, btn)
+        return btn
+    end
+    
+    -- Forward declarations so both functions can reference each other
+    local toggleMenu
+    local getOrCreateCircle
+    
+    toggleMenu = function()
+        menuOpen = not menuOpen
+        if menuOpen then
+            local circle = getOrCreateCircle()
+            if circle.Visible then
+                local cp = circle.Position
+                win.Position = UDim2.new(cp.X.Scale, cp.X.Offset - 256, cp.Y.Scale, cp.Y.Offset - 166)
+            end
+            if circle then circle.Visible = false end
+            win.Visible = true
+            win.BackgroundTransparency = 1
+            uiScale.Scale = 0.3
+            for _, e in ipairs(TeslaBtnList) do
+                e.Visible = true
+            end
+            TweenService:Create(win, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {BackgroundTransparency = 0.08}):Play()
+            TweenService:Create(uiScale, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+        else
+            local circle = getOrCreateCircle()
+            circle.Position = UDim2.new(win.Position.X.Scale, win.Position.X.Offset + 256, win.Position.Y.Scale, win.Position.Y.Offset + 166)
+            local t = TweenService:Create(uiScale, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Scale = 0})
+            t:Play()
+            local conn
+            conn = t.Completed:Connect(function()
+                conn:Disconnect()
+                if not menuOpen then
+                    for _, e in ipairs(TeslaBtnList) do
+                        e.Visible = false
+                    end
+                    win.Visible = false
+                    win.BackgroundTransparency = 0.08
+                    uiScale.Scale = 1
+                    circle.Visible = true
+                end
+            end)
+        end
+    end
+    
+    -- Minimizer circle (draggable "C" dot shown when window is minimized)
+    local minimizerCircle = nil
+    getOrCreateCircle = function()
+        if minimizerCircle and minimizerCircle.Parent then return minimizerCircle end
+        minimizerCircle = Instance.new("TextButton")
+        minimizerCircle.Name = "TeslaMinimizer"
+        minimizerCircle.Size = UDim2.new(0, 48, 0, 48)
+        minimizerCircle.BackgroundColor3 = Color3.fromRGB(34, 197, 94)
+        minimizerCircle.Text = "C"
+        minimizerCircle.TextColor3 = Color3.fromRGB(255, 255, 255)
+        minimizerCircle.Font = Enum.Font.GothamBold
+        minimizerCircle.TextSize = 24
+        minimizerCircle.AutoButtonColor = false
+        minimizerCircle.BorderSizePixel = 0
+        minimizerCircle.ZIndex = 200
+        minimizerCircle.Visible = false
+        minimizerCircle.Parent = sg
+        corner(minimizerCircle, 24)
+        stroke(minimizerCircle, Color3.fromRGB(25, 150, 70), 2)
+        minimizerCircle.Activated:Connect(toggleMenu)
+        if not IS_MOBILE then
+            minimizerCircle.MouseEnter:Connect(function()
+                TweenService:Create(minimizerCircle, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(50, 220, 110)}):Play()
+            end)
+            minimizerCircle.MouseLeave:Connect(function()
+                TweenService:Create(minimizerCircle, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(34, 197, 94)}):Play()
+            end)
+        end
+        local dragStart, startPos
+        local dragCon, endDragCon = nil, nil
+        minimizerCircle.InputBegan:Connect(function(input, proc)
+            if proc then return end
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                if dragCon then dragCon:Disconnect(); dragCon = nil end
+                if endDragCon then endDragCon:Disconnect(); endDragCon = nil end
+                dragStart = input.Position
+                startPos = minimizerCircle.Position
+                dragCon = UserInputService.InputChanged:Connect(function(ci)
+                    if ci.UserInputType == Enum.UserInputType.MouseMovement or ci.UserInputType == Enum.UserInputType.Touch then
+                        local delta = ci.Position - dragStart
+                        minimizerCircle.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+                    end
+                end)
+                endDragCon = UserInputService.InputEnded:Connect(function(ei)
+                    if ei.UserInputType == Enum.UserInputType.MouseButton1 or ei.UserInputType == Enum.UserInputType.Touch then
+                        if dragCon then dragCon:Disconnect(); dragCon = nil end
+                        if endDragCon then endDragCon:Disconnect(); endDragCon = nil end
+                    end
+                end)
+            end
+        end)
+        return minimizerCircle
+    end
+    
+    makeTeslaBtn("−", -72, Color3.fromRGB(34, 197, 94), toggleMenu)
+    makeTeslaBtn("X", -38, Color3.fromRGB(239, 68, 68), function()
+        local t = TweenService:Create(uiScale, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Scale = 0})
+        t:Play()
+        local conn
+        conn = t.Completed:Connect(function()
+            conn:Disconnect()
+            _G.TeslaCleanUp()
+        end)
+    end)
+    
+    connections["ToggleMenu"] = UserInputService.InputBegan:Connect(function(input, processed)
+        if input.KeyCode == minimizeKey then
+            toggleMenu()
+        end
+    end)
+    
+    return win
+end
+
+-- Cleanup global registration
+_G.TeslaCleanUp = function()
+    -- Disconnect all events
+    for name, conn in pairs(connections) do
+        if conn then pcall(function() conn:Disconnect() end) end
+    end
+    connections = {}
+    
+    -- Reset state toggles
+    noclipEnabled = false
+    flyEnabled = false
+    walkspeedEnabled = false
+    jumppowerEnabled = false
+    clickTpEnabled = false
+    clickDestroyEnabled = false
+    aimbotEnabled = false
+    hitboxesExpanded = false
+    spinbotEnabled = false
+    carSpeedEnabled = false
+    antiSitEnabled = false
+    antiAfkEnabled = false
+    spammerEnabled = false
+    autoClickerEnabled = false
+    autoKeyEnabled = false
+    antiRagdollEnabled = false
+    antiFreezeEnabled = false
+    localInvisible = false
+    headlessEnabled = false
+    noLimbsEnabled = false
+    triggerbotEnabled = false
+    bhopEnabled = false
+    noFallDmgEnabled = false
+    waterWalkEnabled = false
+    tpCursorEnabled = false
+    antiVoidEnabled = false
+    wallTransEnabled = false
+    objectEspEnabled = false
+    glowTargetEnabled = false
+    offscreenArrowsEnabled = false
+    playerListEnabled = false
+    speedometerEnabled = false
+    fpsMonitorEnabled = false
+    playerTrackerEnabled = false
+    autoCollectEnabled = false
+    autoFarmEnabled = false
+    silentAimEnabled = false
+    noRecoilEnabled = false
+    noSpreadEnabled = false
+    autoWeaponEnabled = false
+    flingEnabled = false
+    flingAllEnabled = false
+    walkflingEnabled = false
+    flyflingEnabled = false
+    antiflingEnabled = false
+    teamCheckEnabled = false
+    espTeamCheck = false
+    watermarkEnabled = false
+    noGravityEnabled = false
+    autoHealEnabled = false
+    autoParryEnabled = false
+    autoBlockEnabled = false
+    
+    _G.TeslaFlingAllActive = false
+    _G.TeslaGrab = false
+    
+    -- Restore core defaults
+    pcall(function()
+        local hum = getHumanoid(LocalPlayer)
+        if hum then 
+            hum.PlatformStand = false 
+            hum.Sit = false
+            hum.AutoRotate = true
+        end
+        local char = LocalPlayer.Character
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then part.Transparency = 0 end
+            end
+        end
+    end)
+    
+    -- Clean visuals & effects
+    pcall(cleanupVisuals)
+    sweepVisualsMap()
+    
+    -- Restore hitboxes
+    pcall(updateHitboxes)
+    
+    -- Destroy flight instances
+    if flyGyro then pcall(function() flyGyro:Destroy() end); flyGyro = nil end
+    if flyVelocity then pcall(function() flyVelocity:Destroy() end); flyVelocity = nil end
+    if flingBodyAV then pcall(function() flingBodyAV:Destroy() end); flingBodyAV = nil end
+    if flingAllBodyAV then pcall(function() flingAllBodyAV:Destroy() end); flingAllBodyAV = nil end
+    if waterWalkBP then pcall(function() waterWalkBP:Destroy() end); waterWalkBP = nil end
+    
+    -- Destroy visual GUIs
+    local parent = getGuiParent()
+    local main = parent and parent:FindFirstChild("TeslaggUI")
+    local notifs = parent and parent:FindFirstChild("TeslaNotifications")
+    if main then pcall(function() main:Destroy() end) end
+    if notifs then pcall(function() notifs:Destroy() end) end
+    local overlayGui = parent and parent:FindFirstChild("TeslaOverlay")
+    if overlayGui then overlayGui:Destroy() end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if getCharacter(p) then
+            local g = getCharacter(p):FindFirstChild("TeslaGlow"); if g then g:Destroy() end
+        end
+    end
+    
+    for p, con in pairs(playerConnections) do
+        pcall(function() con:Disconnect() end)
+    end
+    playerConnections = {}
+    
+    debugLog("Universal Admin uninstalled successfully.")
+end
+
+-- Initialize UI
+local loadedWindow = nil
+local success, err = pcall(function()
+    local ok, win = pcall(buildUI)
+    if ok then loadedWindow = win end
+end)
+
+if success and loadedWindow then
+    debugLog("UI build successful.")
+    notify("Tesla.gg Admin", "Universal Admin loaded! Press RightShift to hide/show.", 5)
+else
+    debugLog("UI build failed: " .. tostring(err))
+    notify("Tesla.gg Admin", "UI generation failed.", 5)
+end
+
+-- Physics loop connections (Stepped was removed from Roblox Luau; use Heartbeat)
+if RunService.Heartbeat then
+    connections["Stepped"] = RunService.Heartbeat:Connect(function()
+        pcall(function()
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            
+            -- Noclip
+            if noclipEnabled and char then
+                for _, part in ipairs(char:GetChildren()) do
+                    if part:IsA("BasePart") then part.CanCollide = false end
+                end
+            end
+            
+            -- Enforce WalkSpeed (delta-check to reduce rubber-banding)
+            if walkspeedEnabled and hum and hum.WalkSpeed ~= targetWalkspeed then
+                hum.WalkSpeed = targetWalkspeed
+            end
+            
+            -- Enforce JumpPower (delta-check to reduce rubber-banding)
+            if jumppowerEnabled and hum and hum.JumpPower ~= targetJumppower then
+                hum.JumpPower = targetJumppower
+                hum.UseJumpPower = true
+            end
+            
+            -- Flight
+            if flyEnabled and flyVelocity and flyGyro and root then
+                updateFly()
+            end
+            
+            -- Spinbot
+            if spinbotEnabled and root then
+                root.CFrame = root.CFrame * CFrame.Angles(0, math.rad(spinSpeed), 0)
+            end
+            
+            -- Hitbox Expander loop override
+            if hitboxesExpanded then
+                updateHitboxes()
+            end
+            
+            -- Car Speed Boost
+            if carSpeedEnabled and hum and hum.SeatPart and hum.SeatPart:IsA("VehicleSeat") then
+                local seat = hum.SeatPart
+                seat.MaxSpeed = carSpeedValue
+                if seat.Throttle > 0 then
+                    seat.Velocity = seat.CFrame.LookVector * carSpeedValue
+                end
+            end
+            
+            -- Anti-Sit (skip for 1.5s after respawn)
+            if antiSitEnabled and hum then
+                if now() - (lastSpawnTime or 0) > 1.5 then
+                    hum.Sit = false
+                end
+            end
+            
+            -- Anti-Freeze (skip for 1s after respawn to let game finish spawning)
+            if antiFreezeEnabled and not flyEnabled and char then
+                local elapsed = now() - (lastSpawnTime or 0)
+                if elapsed > 1 then
+                    for _, part in ipairs(char:GetChildren()) do
+                        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" and part.Anchored then
+                            part.Anchored = false
+                        end
+                    end
+                end
+            end
+            
+            -- Anti-Ragdoll (skip for 1s after respawn)
+            if antiRagdollEnabled and char then
+                local elapsed = now() - (lastSpawnTime or 0)
+                if elapsed > 1 then
+                    for _, joint in ipairs(char:GetDescendants()) do
+                        if joint:IsA("HingeConstraint") or joint:IsA("BallSocketConstraint") then
+                            joint.Enabled = false
+                        end
+                    end
+                end
+            end
+            
+            -- No Fall Damage (skip for 1s after respawn)
+            if noFallDmgEnabled and hum then
+                local elapsed = now() - (lastSpawnTime or 0)
+                if elapsed > 1 then
+                    hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+                end
+            end
+            
+            -- No Recoil / No Spread (server-side simulation doesn't apply, but we disable client effects)
+            if noRecoilEnabled and char then
+                for _, v in ipairs(char:GetDescendants()) do
+                    if v:IsA("Script") and (v.Name:lower():find("recoil") or v.Name:lower():find("spread")) then
+                        v.Disabled = true
+                    end
+                end
+            end
+        end)
+    end)
+end
+
+if RunService.Heartbeat then
+    connections["Heartbeat"] = RunService.Heartbeat:Connect(function()
+        pcall(function()
+            if not LocalPlayer then return end
+            -- ESP Updates
+            if espEnabled then updateEsp() end
+            
+            -- Rainbow Chams rotation
+            if rainbowChamsEnabled and chamsEnabled then
+                rainbowHue = (rainbowHue + 1) % 360
+                local color = Color3.fromHSV(rainbowHue / 360, 1, 1)
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= LocalPlayer and p.Character then
+                        local hl = p.Character:FindFirstChild("TeslaCham")
+                        if hl and hl:IsA("Highlight") then
+                            hl.FillColor = color
+                        end
+                    end
+                end
+            end
+            
+            -- Anti Blind
+            if antiBlindEnabled then
+                if Lighting then
+                    for _, v in ipairs(Lighting:GetChildren()) do
+                        if v:IsA("BlurEffect") or v:IsA("ColorCorrectionEffect") then v.Enabled = false end
+                    end
+                end
+                local pg = LocalPlayer:FindFirstChild("PlayerGui")
+                if pg then
+                    for _, v in ipairs(pg:GetDescendants()) do
+                        if v:IsA("Frame") and v.Visible and (v.BackgroundColor3 == Color3.fromRGB(0,0,0) or v.BackgroundColor3 == Color3.fromRGB(255,255,255)) then
+                            if v.Size.X.Scale >= 1 and v.Size.Y.Scale >= 1 and (v.Name:lower():find("blind") or v.Name:lower():find("fade") or v.Name:lower():find("black")) then
+                                v.Visible = false
+                            end
+                        end
+                    end
+                end
+            end
+            
+            -- Local Character Visual Modifiers
+            if localInvisible then
+                local char = LocalPlayer.Character
+                if char then
+                    for _, part in ipairs(char:GetDescendants()) do
+                        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+                            part.Transparency = 1
+                            local dec = part:FindFirstChildOfClass("Decal")
+                            if dec then dec.Enabled = false end
+                        end
+                    end
+                end
+            elseif localTransparency > 0 then
+                local char = LocalPlayer.Character
+                if char then
+                    for _, part in ipairs(char:GetDescendants()) do
+                        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+                            part.LocalTransparencyModifier = localTransparency
+                        end
+                    end
+                end
+            end
+            
+            if headlessEnabled then
+                local char = LocalPlayer.Character
+                local head = char and char:FindFirstChild("Head")
+                if head then
+                    head.Transparency = 1
+                    local face = head:FindFirstChildOfClass("Decal")
+                    if face then face.Enabled = false end
+                end
+            end
+            
+            if noLimbsEnabled then
+                local char = LocalPlayer.Character
+                if char then
+                    for _, part in ipairs(char:GetChildren()) do
+                        if part:IsA("BasePart") and (part.Name:find("Arm") or part.Name:find("Leg") or part.Name:find("Hand") or part.Name:find("Foot")) then
+                            part.Transparency = 1
+                        end
+                    end
+                end
+            end
+        end)
+    end)
+end
+
+-- Aimbot Camera lock loop (mobile: always active when toggled, desktop: requires right-click)
+if RunService.RenderStepped then
+    connections["AimbotLoop"] = RunService.RenderStepped:Connect(function()
+        pcall(function()
+            if not LocalPlayer or not UserInputService then return end
+            local aimActive = aimbotEnabled and (IS_MOBILE or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2))
+            if aimActive then
+                local target = getAimbotTarget()
+                if target and target.Character then
+                    if teamCheckEnabled then
+                        local targetTeam = target.Team
+                        local localTeam = LocalPlayer.Team
+                        if targetTeam and localTeam and targetTeam == localTeam then return end
+                    end
+                    local part = aimHitPart == "Random" and target.Character:FindFirstChildWhichIsA("BasePart") or target.Character:FindFirstChild(aimHitPart)
+                    if not part then part = target.Character:FindFirstChild("Head") or target.Character:FindFirstChildWhichIsA("BasePart") end
+                    local camera = Workspace and Workspace.CurrentCamera
+                    if part and camera then
+                        local targetPos = part.Position
+                        if aimPrediction > 0 and part.Parent then
+                            local root = part.Parent:FindFirstChild("HumanoidRootPart")
+                            if root then
+                                targetPos = targetPos + root.Velocity * aimPrediction
+                            end
+                        end
+                        camera.CFrame = CFrame.new(camera.CFrame.Position, targetPos)
+                    end
+                end
+            end
+        end)
+    end)
+end
+
+-- Click Teleport (Ctrl + Click, or tap on mobile)
+connections["ClickTPInput"] = UserInputService.InputBegan:Connect(function(input, processed)
+    pcall(function()
+        if not processed and clickTpEnabled then
+            local isClick = input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+            if isClick and (IS_MOBILE or UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+                local mouse = LocalPlayer:GetMouse()
+                local targetPos = mouse.Hit.Position
+                local root = getRootPart(LocalPlayer)
+                if root then
+                    root.CFrame = CFrame.new(targetPos + Vector3.new(0, 3, 0))
+                    notify("Teleport", "Teleported to click location.", 2)
+                end
+            end
+        end
+    end)
+end)
+
+-- Click Delete (Ctrl + Click, or tap on mobile)
+connections["ClickDestroyInput"] = UserInputService.InputBegan:Connect(function(input, processed)
+    pcall(function()
+        if not processed and clickDestroyEnabled then
+            local isClick = input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+            if isClick and (IS_MOBILE or UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+                local mouse = LocalPlayer:GetMouse()
+                local target = mouse.Target
+                if target and not target:IsA("Terrain") then
+                    pcall(function() target:Destroy() end)
+                    notify("Utilities", "Destroyed object locally.", 2)
+                end
+            end
+        end
+    end)
+end)
+
+-- Grab Player (click target, or tap on mobile)
+connections["GrabPlayer"] = UserInputService.InputBegan:Connect(function(input, processed)
+    pcall(function()
+        if not processed and _G.TeslaGrab and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+            local mouse = LocalPlayer:GetMouse()
+            local target = mouse.Target
+            if target and target.Parent and target.Parent:FindFirstChildOfClass("Humanoid") and target.Parent ~= LocalPlayer.Character then
+                local root = getRootPart(LocalPlayer)
+                local tr = getRootPart(target.Parent)
+                if root and tr then
+                    tr.CFrame = root.CFrame + Vector3.new(0, 4, 0)
+                    tr.Anchored = true
+                    task.spawn(function()
+                        task.wait(1)
+                        if tr then tr.Anchored = false end
+                    end)
+                end
+            end
+        end
+    end)
+end)
+
+-- Chat Spammer loop thread
+task.spawn(function()
+    while true do
+        task.wait(spammerDelay)
+        if spammerEnabled then
+            pcall(function()
+                local chatEvents = game:GetService("ReplicatedStorage"):FindFirstChild("DefaultChatSystemChatEvents")
+                local sayMessage = chatEvents and chatEvents:FindFirstChild("SayMessageRequest")
+                if sayMessage then
+                    sayMessage:FireServer(spammerText, "All")
+                else
+                    local textChatService = game:GetService("TextChatService")
+                    local channel = textChatService and textChatService.TextChannels:FindFirstChild("RBXGeneral")
+                    if channel then
+                        channel:SendAsync(spammerText)
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- Auto Clicker loop thread
+task.spawn(function()
+    while true do
+        task.wait(autoClickerDelay)
+        if autoClickerEnabled then
+            pcall(function()
+                if mouse1click then
+                    mouse1click()
+                else
+                    local vim = game:GetService("VirtualInputManager")
+                    vim:SendMouseButtonEvent(0, 0, 0, true, game, 0)
+                    vim:SendMouseButtonEvent(0, 0, 0, false, game, 0)
+                end
+            end)
+        end
+    end
+end)
+
+-- Auto Key Presser loop thread
+task.spawn(function()
+    while true do
+        task.wait(autoKeyDelay)
+        if autoKeyEnabled then
+            pcall(function()
+                local code = Enum.KeyCode[autoKeyString:upper()]
+                if code then
+                    local vim = game:GetService("VirtualInputManager")
+                    vim:SendKeyEvent(true, code, false, game)
+                    task.wait(0.05)
+                    vim:SendKeyEvent(false, code, false, game)
+                end
+            end)
+        end
+    end
+end)
+
+-- New v3.0 Feature Loops
+-- B-Hop loop
+task.spawn(function()
+    while true do
+        task.wait(0.05)
+        pcall(function()
+            if bhopEnabled then
+                local h = getHumanoid(LocalPlayer)
+                if h and h:GetState() == Enum.HumanoidStateType.Running and h.FloorMaterial ~= Enum.Material.Air then
+                    h:ChangeState(Enum.HumanoidStateType.Jumping)
+                end
+            end
+        end)
+    end
+end)
+
+-- Water Walk loop
+local waterWalkBP = nil
+task.spawn(function()
+    while true do
+        task.wait(0.1)
+        pcall(function()
+            if waterWalkEnabled then
+                local r = getRootPart(LocalPlayer)
+                if r then
+                    if not waterWalkBP or not waterWalkBP.Parent then
+                        waterWalkBP = Instance.new("BodyPosition")
+                        waterWalkBP.MaxForce = Vector3.new(0, 9e9, 0)
+                        waterWalkBP.P = 1000; waterWalkBP.D = 100
+                        waterWalkBP.Parent = r
+                    end
+                    waterWalkBP.Position = r.Position + Vector3.new(0, -2, 0)
+                end
+            else
+                if waterWalkBP then waterWalkBP:Destroy(); waterWalkBP = nil end
+            end
+        end)
+    end
+end)
+
+-- Anti-Void loop
+task.spawn(function()
+    while true do
+        task.wait(0.3)
+        pcall(function()
+            if antiVoidEnabled then
+                local r = getRootPart(LocalPlayer)
+                if r and r.Position.Y < -50 then
+                    r.CFrame = CFrame.new(r.Position + Vector3.new(0, 100, 0))
+                    notify("Movement", "Saved from void!", 2)
+                end
+            end
+        end)
+    end
+end)
+
+-- Triggerbot loop (fires clicks while hovering an enemy, stops when not hovering)
+local triggerbotClicking = false
+task.spawn(function()
+    while true do
+        task.wait(0.05)
+        pcall(function()
+            if triggerbotEnabled then
+                local cam = Workspace and Workspace.CurrentCamera
+                if not cam then return end
+                local ray = cam:ViewportPointToRay(0.5, 0.5)
+                local hit
+                local ok = pcall(function()
+                    local params = RaycastParams.new(); params.FilterType = Enum.RaycastFilterType.Blacklist
+                    local result = Workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+                    if result then hit = result.Instance end
+                end)
+                if not ok then
+                    hit = Workspace:FindPartOnRay(Ray.new(ray.Origin, ray.Direction * 1000))
+                end
+                if hit and hit.Parent then
+                    local h = hit.Parent:FindFirstChildOfClass("Humanoid")
+                    if h and type(h.Health) == "number" and h.Health > 0 and hit.Parent ~= getCharacter(LocalPlayer) then
+                        local vim = game:GetService("VirtualInputManager")
+                        vim:SendMouseButtonEvent(0, 0, 0, true, game, 0)
+                        task.wait(0.02)
+                        vim:SendMouseButtonEvent(0, 0, 0, false, game, 0)
+                    end
+                end
+            end
+        end)
+    end
+end)
+
+-- TP to Mouse keybind
+connections["TPCursorKey"] = UserInputService.InputBegan:Connect(function(input, proc)
+    pcall(function()
+        if not proc and tpCursorEnabled then
+            if IS_MOBILE and input.UserInputType == Enum.UserInputType.Touch then
+                local m = LocalPlayer:GetMouse()
+                local r = getRootPart(LocalPlayer)
+                if r and m then
+                    r.CFrame = CFrame.new(m.Hit.Position + Vector3.new(0, 3, 0))
+                    notify("Movement", "TP to cursor.", 2)
+                end
+            elseif input.KeyCode == Enum.KeyCode.T then
+                local m = LocalPlayer:GetMouse()
+                local r = getRootPart(LocalPlayer)
+                if r and m then
+                    r.CFrame = CFrame.new(m.Hit.Position + Vector3.new(0, 3, 0))
+                    notify("Movement", "TP to cursor.", 2)
+                end
+            end
+        end
+    end)
+end)
+
+-- Auto-Collect loop
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if autoCollectEnabled then
+            pcall(function()
+                local r = getRootPart(LocalPlayer)
+                if not r then return end
+                for _, v in ipairs(Workspace:GetDescendants()) do
+                    if v:IsA("BasePart") and v.Transparency < 1 then
+                        local cd = v:FindFirstChildOfClass("ClickDetector")
+                        local pp = v:FindFirstChildOfClass("ProximityPrompt")
+                        if (cd or pp) and (v.Position - r.Position).Magnitude <= 30 then
+                            if cd then pcall(function() cd:FireServer() end) end
+                            if pp then pcall(function()
+                                local vim = game:GetService("VirtualInputManager")
+                                vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                                task.wait(0.05)
+                                vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                            end) end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- Auto-Farm loop
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if autoFarmEnabled then
+            pcall(function()
+                local r = getRootPart(LocalPlayer)
+                if not r then return end
+                for _, v in ipairs(Workspace:GetDescendants()) do
+                    if v:IsA("ClickDetector") and v.Parent and (v.Parent.Position - r.Position).Magnitude < 10 then
+                        v:FireServer()
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- Player List Overlay
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if playerListEnabled then
+            pcall(function()
+                local parent = getOverlayGui()
+                if not parent then return end
+                local plFrame = parent:FindFirstChild("TeslaPlayerList")
+                if not plFrame then
+                    plFrame = Instance.new("Frame"); plFrame.Name = "TeslaPlayerList"
+                    plFrame.Size = UDim2.new(0, 160, 0, 200); plFrame.Position = UDim2.new(1, -170, 0, 50)
+                    plFrame.BackgroundTransparency = 0.2; plFrame.BackgroundColor3 = Color3.fromRGB(10,10,15); plFrame.BorderSizePixel = 0; plFrame.ZIndex = 100; plFrame.Parent = parent
+                    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = plFrame
+                    local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(40,40,55); s.Thickness = 1; s.Parent = plFrame
+                    local t = Instance.new("TextLabel"); t.Size = UDim2.new(1,-10,0,24); t.Position = UDim2.new(0,5,0,4); t.BackgroundTransparency = 1; t.Font = Enum.Font.GothamBold; t.TextSize = 12; t.TextColor3 = C.accent; t.TextXAlignment = Enum.TextXAlignment.Left; t.Text = "Players"; t.Parent = plFrame
+                    local pd = Instance.new("UIPadding"); pd.PaddingTop = UDim.new(0,28); pd.PaddingBottom = UDim.new(0,4); pd.PaddingLeft = UDim.new(0,5); pd.PaddingRight = UDim.new(0,5); pd.Parent = plFrame
+                    local lst = Instance.new("UIListLayout"); lst.Padding = UDim.new(0,2); lst.SortOrder = Enum.SortOrder.LayoutOrder; lst.Parent = plFrame
+                end
+                for _, v in ipairs(plFrame:GetChildren()) do if v:IsA("TextLabel") and v.Name ~= "title" then v:Destroy() end end
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= LocalPlayer then
+                        local pr = getRootPart(p); local h = getHumanoid(p); local myR = getRootPart(LocalPlayer)
+                        local dist = pr and myR and math.round((pr.Position - myR.Position).Magnitude) or "?"
+                        local hp = h and math.round(h.Health) or "?"
+                        local line = Instance.new("TextLabel"); line.Size = UDim2.new(1,0,0,16); line.BackgroundTransparency = 1; line.Font = Enum.Font.Gotham; line.TextSize = 10; line.TextColor3 = Color3.fromRGB(220,220,225); line.TextXAlignment = Enum.TextXAlignment.Left; line.Text = string.format("%s  %sHP  %sd", p.Name, hp, dist)
+                        line.Parent = plFrame; line.LayoutOrder = 1
+                    end
+                end
+            end)
+        else
+            local parent = getOverlayGui(); if parent then local f = parent:FindFirstChild("TeslaPlayerList"); if f then f:Destroy() end end
+        end
+    end
+end)
+
+-- Speedometer Overlay
+task.spawn(function()
+    while true do
+        task.wait(0.3)
+        if speedometerEnabled then
+            pcall(function()
+                local parent = getOverlayGui()
+                if not parent then return end
+                local spd = parent:FindFirstChild("TeslaSpeedo")
+                if not spd then
+                    spd = Instance.new("Frame"); spd.Name = "TeslaSpeedo"
+                    spd.Size = UDim2.new(0, 100, 0, 28); spd.Position = UDim2.new(0.5,-50,1,-38)
+                    spd.BackgroundTransparency = 0.2; spd.BackgroundColor3 = Color3.fromRGB(10,10,15); spd.BorderSizePixel = 0; spd.ZIndex = 100; spd.Parent = parent
+                    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = spd
+                    local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(40,40,55); s.Thickness = 1; s.Parent = spd
+                    local lbl = Instance.new("TextLabel"); lbl.Name = "Val"; lbl.Size = UDim2.new(1,0,1,0); lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 12; lbl.TextColor3 = C.accent; lbl.Text = "0 studs/s"; lbl.Parent = spd
+                end
+                local r = getRootPart(LocalPlayer)
+                if r then
+                    local lbl = spd:FindFirstChild("Val")
+                    if lbl then lbl.Text = string.format("%.1f studs/s", r.Velocity.Magnitude) end
+                end
+            end)
+        else
+            local parent = getOverlayGui(); if parent then local f = parent:FindFirstChild("TeslaSpeedo"); if f then f:Destroy() end end
+        end
+    end
+end)
+
+-- FPS + Ping Monitor
+local fpsFrameCount = 0; local fpsLastTime = now()
+if RunService.RenderStepped then
+    RunService.RenderStepped:Connect(function()
+        fpsFrameCount = fpsFrameCount + 1
+    end)
+end
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if fpsMonitorEnabled then
+            pcall(function()
+                local t = now(); local dt = t - fpsLastTime; fpsLastTime = t
+                local fps = dt > 0 and math.floor(fpsFrameCount / dt) or 0; fpsFrameCount = 0
+                local ping = LocalPlayer:GetNetworkPing() or 0
+                local parent = getOverlayGui()
+                if not parent then return end
+                local ov = parent:FindFirstChild("TeslaFPS")
+                if not ov then
+                    ov = Instance.new("Frame"); ov.Name = "TeslaFPS"
+                    ov.Size = UDim2.new(0, 140, 0, 36); ov.Position = UDim2.new(0,10,0,50)
+                    ov.BackgroundTransparency = 0.2; ov.BackgroundColor3 = Color3.fromRGB(10,10,15); ov.BorderSizePixel = 0; ov.ZIndex = 100; ov.Parent = parent
+                    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = ov
+                    local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(40,40,55); s.Thickness = 1; s.Parent = ov
+                    local lbl = Instance.new("TextLabel"); lbl.Name = "Val"; lbl.Size = UDim2.new(1,-10,1,0); lbl.Position = UDim2.new(0,5,0,0); lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 11; lbl.TextColor3 = Color3.fromRGB(240,240,245); lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = ov
+                end
+                local lbl = ov:FindFirstChild("Val")
+                if lbl then lbl.Text = string.format("FPS: %d  Ping: %dms", fps, math.floor(ping * 1000)) end
+            end)
+        else
+            local parent = getOverlayGui(); if parent then local f = parent:FindFirstChild("TeslaFPS"); if f then f:Destroy() end end
+        end
+    end
+end)
+
+-- Off-Screen Arrows
+task.spawn(function()
+    while true do
+        task.wait(0.2)
+        if offscreenArrowsEnabled then
+            pcall(function()
+                local parent = getOverlayGui()
+                if not parent then return end
+                local af = parent:FindFirstChild("TeslaArrows")
+                if not af then
+                    af = Instance.new("Frame"); af.Name = "TeslaArrows"
+                    af.Size = UDim2.new(1,0,1,0); af.BackgroundTransparency = 1; af.BorderSizePixel = 0; af.ZIndex = 100; af.Parent = parent
+                end
+                for _, v in ipairs(af:GetChildren()) do v:Destroy() end
+                local cam = Workspace and Workspace.CurrentCamera
+                if not cam then return end
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= LocalPlayer and getRootPart(p) then
+                        local pos, onScreen = cam:WorldToViewportPoint(getRootPart(p).Position)
+                        if not onScreen then
+                            local center = Vector2.new(cam.ViewportSize.X/2, cam.ViewportSize.Y/2)
+                            local dir = (Vector2.new(pos.X, pos.Y) - center).Unit
+                            local dist = math.min(cam.ViewportSize.X, cam.ViewportSize.Y) * 0.4
+                            local edgePos = center + dir * dist
+                            local clampPos = Vector2.new(
+                                math.clamp(edgePos.X, 12, cam.ViewportSize.X - 12),
+                                math.clamp(edgePos.Y, 12, cam.ViewportSize.Y - 12)
+                            )
+                            local arr = Instance.new("TextLabel")
+                            arr.Size = UDim2.new(0,20,0,20); arr.Position = UDim2.new(0,clampPos.X-10,0,clampPos.Y-10)
+                            arr.BackgroundTransparency = 1; arr.Font = Enum.Font.GothamBold; arr.TextSize = 14
+                            arr.TextColor3 = Color3.fromRGB(255,50,50); arr.Text = "▲"
+                            arr.Rotation = math.deg(math.atan2(dir.Y, dir.X)) + 90
+                            arr.ZIndex = 100; arr.Parent = af
+                        end
+                    end
+                end
+            end)
+        else
+            local parent = getOverlayGui(); if parent then local f = parent:FindFirstChild("TeslaArrows"); if f then f:Destroy() end end
+        end
+    end
+end)
+
+-- Player Tracker (face target)
+local function setTrackerEnabled(v)
+    playerTrackerEnabled = v
+    local hum = getHumanoid(LocalPlayer)
+    if hum then hum.AutoRotate = not v end
+    if not v then trackPlayerName = "" end
+end
+task.spawn(function()
+    while true do
+        task.wait(0.1)
+        if playerTrackerEnabled and #trackPlayerName > 0 then
+            pcall(function()
+                local target = Players:FindFirstChild(trackPlayerName)
+                local myR = getRootPart(LocalPlayer)
+                local hum = getHumanoid(LocalPlayer)
+                if target and getRootPart(target) and myR then
+                    local tPos = getRootPart(target).Position
+                    myR.CFrame = CFrame.new(myR.Position, Vector3.new(tPos.X, myR.Position.Y, tPos.Z))
+                    if hum then hum.AutoRotate = false end
+                end
+            end)
+        end
+    end
+end)
+
+-- Glow on Target
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if glowTargetEnabled then
+            pcall(function()
+                local hasHighlight = pcall(function() Instance.new("Highlight") end)
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= LocalPlayer and getCharacter(p) then
+                        if not getCharacter(p):FindFirstChild("TeslaGlow") then
+                            if hasHighlight then
+                                local hl = Instance.new("Highlight"); hl.Name = "TeslaGlow"
+                                hl.FillColor = Color3.fromRGB(255,50,50); hl.FillTransparency = 0.4
+                                hl.OutlineColor = Color3.fromRGB(255,0,0); hl.OutlineTransparency = 0.1
+                                hl.Adornee = getCharacter(p); hl.Parent = getCharacter(p)
+                            else
+                                for _, part in pairs(getCharacter(p):GetDescendants()) do
+                                    if part:IsA("BasePart") then
+                                        local box = Instance.new("SelectionBox"); box.Name = "TeslaGlow"
+                                        box.Color3 = Color3.fromRGB(255,50,50); box.LineThickness = 0.05
+                                        box.Transparency = 0.4; box.Adornee = part; box.Parent = part
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+        else
+            for _, p in ipairs(Players:GetPlayers()) do
+                if getCharacter(p) then
+                    local hl = getCharacter(p):FindFirstChild("TeslaGlow")
+                    if hl then hl:Destroy() end
+                    for _, part in pairs(getCharacter(p):GetDescendants()) do
+                        if part:IsA("BasePart") then
+                            local box = part:FindFirstChild("TeslaGlow")
+                            if box then box:Destroy() end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- Wall Transparency loop
+task.spawn(function()
+    while true do
+        task.wait(0.3)
+        if wallTransEnabled then
+            pcall(function()
+                for _, v in ipairs(Workspace:GetDescendants()) do
+                    if v:IsA("BasePart") and not v:IsA("Terrain") then
+                        v.LocalTransparencyModifier = wallTransparency
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- Auto Weapon Swap
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if autoWeaponEnabled then
+            pcall(function()
+                local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+                local c = getCharacter(LocalPlayer)
+                if bp and c then
+                    local wep = bp:FindFirstChildWhichIsA("Tool")
+                    if wep and not c:FindFirstChildWhichIsA("Tool") then
+                        wep.Parent = c
+                        task.wait(0.1)
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- Fling maintenance loop (keeps spin alive while toggled)
+task.spawn(function()
+    while true do
+        task.wait(0.2)
+        if flingEnabled then
+            pcall(function()
+                local root = getRootPart(LocalPlayer)
+                if not root or not root:FindFirstChild("TeslaFlingAV") then
+                    if root then
+                        flingBodyAV = Instance.new("BodyAngularVelocity")
+                        flingBodyAV.Name = "TeslaFlingAV"
+                        flingBodyAV.Parent = root
+                        flingBodyAV.AngularVelocity = Vector3.new(0, 99999, 0)
+                        flingBodyAV.MaxTorque = Vector3.new(0, math.huge, 0)
+                        flingBodyAV.P = math.huge
+                    end
+                end
+                local char = getCharacter(LocalPlayer)
+                if char then
+                    for _, child in pairs(char:GetDescendants()) do
+                        if child:IsA("BasePart") then
+                            child.CanCollide = false
+                            child.Massless = true
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- Walk Fling loop (velocity multiplication, event-driven like IY)
+task.spawn(function()
+    local movel = 0.1
+    while true do
+        if walkflingEnabled then
+            RunService.Heartbeat:Wait()
+            if walkflingEnabled then
+                local vel
+                pcall(function()
+                    local root = getRootPart(LocalPlayer)
+                    local char = getCharacter(LocalPlayer)
+                    if char and root then
+                        vel = root.Velocity
+                        root.Velocity = vel * 10000 + Vector3.new(0, 10000, 0)
+                    end
+                end)
+                RunService.RenderStepped:Wait()
+                if walkflingEnabled then
+                    if vel then
+                        pcall(function()
+                            local root = getRootPart(LocalPlayer)
+                            local char = getCharacter(LocalPlayer)
+                            if char and root then
+                                root.Velocity = vel
+                            end
+                        end)
+                    end
+                    task.wait(0.02)
+                    if walkflingEnabled then
+                        pcall(function()
+                            local root = getRootPart(LocalPlayer)
+                            local char = getCharacter(LocalPlayer)
+                            if char and root and vel then
+                                root.Velocity = vel + Vector3.new(0, movel, 0)
+                                movel = movel * -1
+                            end
+                        end)
+                    else
+                        pcall(function()
+                            local r = getRootPart(LocalPlayer)
+                            if r then r.Velocity = Vector3.new(0,0,0) end
+                        end)
+                    end
+                else
+                    pcall(function()
+                        local r = getRootPart(LocalPlayer)
+                        if r then r.Velocity = Vector3.new(0,0,0) end
+                    end)
+                end
+            else
+                movel = 0.1
+                task.wait(0.3)
+            end
+        else
+            movel = 0.1
+            task.wait(0.3)
+        end
+    end
+end)
+
+-- Anti-Fling loop
+task.spawn(function()
+    while true do
+        task.wait(0.15)
+        if antiflingEnabled then
+            pcall(function()
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= LocalPlayer and getCharacter(p) then
+                        for _, v in pairs(getCharacter(p):GetDescendants()) do
+                            if v:IsA("BasePart") then
+                                v.CanCollide = false
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- Loop bring handler
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if loopBringEnabled then
+            local r = getRootPart(LocalPlayer)
+            if r then
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= LocalPlayer then
+                        local pr = getRootPart(p)
+                        if pr then
+                            pcall(function()
+                                pr.CFrame = r.CFrame * CFrame.new(0, 3, 0)
+                            end)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- Auto Heal handler
+task.spawn(function()
+    while true do
+        task.wait(1)
+        if autoHealEnabled then
+            pcall(function()
+                local h = getHumanoid(LocalPlayer)
+                if h and h.Health < h.MaxHealth then
+                    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+                    if bp then
+                        for _, v in pairs(bp:GetChildren()) do
+                            if v:IsA("Tool") and (v.Name:lower():find("heal") or v.Name:lower():find("med") or v.Name:lower():find("food")) then
+                                v.Parent = LocalPlayer.Character
+                                task.wait(0.1)
+                                break
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- Auto Parry handler
+task.spawn(function()
+    while true do
+        task.wait(0.3)
+        if autoParryEnabled then
+            pcall(function()
+                local h = getHumanoid(LocalPlayer)
+                if h and h:GetState() == Enum.HumanoidStateType.FallingDown then
+                    h:ChangeState(Enum.HumanoidStateType.GettingUp)
+                end
+            end)
+        end
+    end
+end)
+
+-- Auto Block handler
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if autoBlockEnabled then
+            pcall(function()
+                local h = getHumanoid(LocalPlayer)
+                if h then
+                    for _, p in ipairs(Players:GetPlayers()) do
+                        if p ~= LocalPlayer and getHumanoid(p) and getHumanoid(p).Health > 0 then
+                            local dist = getRootPart(p) and getRootPart(LocalPlayer) and (getRootPart(p).Position - getRootPart(LocalPlayer).Position).Magnitude
+                            if dist and dist < 10 then
+                                h:ChangeState(Enum.HumanoidStateType.Running)
+                                local char = LocalPlayer.Character
+                                if char then
+                                    local tool = char:FindFirstChildWhichIsA("Tool")
+                                    if tool then
+                                        game:GetService("VirtualInputManager"):SendMouseButtonEvent(0, 0, 0, true, game, 0)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- No Gravity
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if noGravityEnabled then
+            pcall(function() Workspace.Gravity = 0 end)
+        elseif not noGravityEnabled then
+            pcall(function() Workspace.Gravity = 196.2 end)
+        end
+    end
+end)
+
+-- Watermark
+if RunService.RenderStepped then
+    connections["Watermark"] = RunService.RenderStepped:Connect(function()
+        pcall(function()
+            if watermarkEnabled then
+                local overlay = getOverlayGui()
+                if not overlay then return end
+                local wm = overlay:FindFirstChild("TeslaWatermark")
+                if not wm then
+                    wm = Instance.new("TextLabel")
+                    wm.Name = "TeslaWatermark"
+                    wm.Size = UDim2.new(0, 180, 0, 20)
+                    wm.Position = UDim2.new(0, 10, 1, -30)
+                    wm.BackgroundTransparency = 0.3
+                    wm.BackgroundColor3 = Color3.fromRGB(10, 10, 15)
+                    wm.BorderSizePixel = 0
+                    wm.Font = Enum.Font.GothamBold
+                    wm.TextSize = 11
+                    wm.TextColor3 = C.accent
+                    wm.TextXAlignment = Enum.TextXAlignment.Left
+                    wm.ZIndex = 100
+                    wm.Parent = overlay
+                    local c = Instance.new("UICorner")
+                    c.CornerRadius = UDim.new(0, 6)
+                    c.Parent = wm
+                    local s = Instance.new("UIStroke")
+                    s.Color = Color3.fromRGB(40, 40, 55)
+                    s.Thickness = 1
+                    s.Parent = wm
+                end
+                local fps = ""
+                if fpsMonitorEnabled then
+                    local ov = overlay:FindFirstChild("TeslaFPS")
+                    if ov then
+                        local lbl = ov:FindFirstChild("Val")
+                        if lbl then fps = lbl.Text end
+                    end
+                end
+                wm.Text = "Tesla.gg v3.0  |  " .. fps
+            else
+                local overlay = getOverlayGui()
+                if overlay then
+                    local wm = overlay:FindFirstChild("TeslaWatermark")
+                    if wm then wm:Destroy() end
+                end
+            end
+        end)
+    end)
+end
+
+-- Character reload hooks — re-applies all active features after respawn
+connections["LocalCharAdded"] = LocalPlayer.CharacterAdded:Connect(function(char)
+    lastSpawnTime = now()
+    task.defer(function()
+        local root = char:WaitForChild("HumanoidRootPart", 5)
+        if not root then return end
+        task.wait(0.3)
+        if flyEnabled then enableFly(true) end
+        if espEnabled then
+            for _, p in ipairs(Players:GetPlayers()) do attachEspToPlayer(p) end
+        end
+        if boxEspEnabled then
+            forceCleanLocalBox()
+            for _, p in ipairs(Players:GetPlayers()) do attachBoxToPlayer(p) end
+        end
+        if tracerEspEnabled then
+            local localRoot = getRootPart(LocalPlayer)
+            if localRoot then
+                local oldAttach = localRoot:FindFirstChild("TeslaTracerLocalAttach")
+                if oldAttach then oldAttach:Destroy() end
+            end
+            for _, p in ipairs(Players:GetPlayers()) do attachTracerToPlayer(p) end
+        end
+        if chamsEnabled then
+            for _, p in ipairs(Players:GetPlayers()) do applyCham(p) end
+        end
+    end)
+end)
+
+local function onCharacterAdded(p, char)
+    task.defer(function()
+        if espEnabled then attachEspToPlayer(p) end
+        if boxEspEnabled then attachBoxToPlayer(p) end
+        if tracerEspEnabled then attachTracerToPlayer(p) end
+        if chamsEnabled then applyCham(p) end
+    end)
+end
+
+local function onPlayerAdded(p)
+    local con = p.CharacterAdded:Connect(function(char)
+        onCharacterAdded(p, char)
+    end)
+    playerConnections[p] = con
+    if p.Character then
+        onCharacterAdded(p, p.Character)
+    end
+end
+
+connections["PlayerAdded"] = Players.PlayerAdded:Connect(onPlayerAdded)
+for _, p in ipairs(Players:GetPlayers()) do
+    onPlayerAdded(p)
+end
+
+if Players then
+    connections["PlayerRemoving"] = Players.PlayerRemoving:Connect(function(p)
+        cleanupPlayerVisuals(p)
+    end)
+    if Players.CharacterRemoving then
+        connections["CharacterRemoving"] = Players.CharacterRemoving:Connect(function(char)
+            local p = Players:GetPlayerFromCharacter(char)
+            if p then cleanupPlayerVisuals(p) end
+        end)
+    end
+end
+
+print("Tesla hub loaded!!.")
+
+return true
